@@ -214,13 +214,6 @@ return std::string("OK profile=") +
 " declared=" + std::to_string(status.get().declared_width) +
 " negotiated=" + std::to_string(status.get().negotiated_width);
 }
-if (verb == "VERIFY") {
-const auto cuda = verify_cuda_full_buffer_and_inverse();
-if (!cuda.has_value()) {
-return "ERR " + cuda.error().message;
-}
-return std::string("OK bytes=") + std::to_string(cuda.get().bytes);
-}
 if (verb == "BW") {
 const auto bandwidth = measure_cuda_bandwidth();
 if (!bandwidth.has_value()) {
@@ -298,28 +291,6 @@ return std::string("OK gen=") +
 ? p104_profile_name(profile.get().profile)
 : "none") +
 " declared=" + declared_width_text();
-}
-if (verb == "REVERT") {
-const auto cleared = clear_p104_service_profile();
-if (!cleared.has_value()) {
-return service_error("clear profile", cleared.error());
-}
-const auto request = declaration_request_for_driver(default_driver_path());
-if (!request.has_value()) {
-return "ERR " + request.error().message;
-}
-const auto restored = execute_p104_declaration_negotiated(request.get());
-if (!restored.has_value()) {
-return service_error("restore declaration", restored.error());
-}
-const auto journal_cleared = clear_transaction_journal(p104_journal_path);
-if (!journal_cleared.has_value()) {
-return service_error("clear journal", journal_cleared.error());
-}
-g_last_profile_key.clear();
-g_last_attempted_key.clear();
-reset_watchdog_retry();
-return "OK profile cleared declared=negotiated";
 }
 return "ERR unknown-command";
 }
