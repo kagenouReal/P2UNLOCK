@@ -62,7 +62,7 @@ The width and generation settings are independent. To use x8/x16 at Gen1, run `w
 
 P104 cards commonly start at PCIe Gen1 x4. P2UNLOCK can request x8 or x16, but software cannot create physical lanes. The negotiated width depends on the card's PCB, lane routing, AC-coupling capacitors, and the upstream PCIe slot.
 
-Each additional lane needs two AC-coupling capacitors. If the pads are unpopulated, the common x16 modification uses **24 × 0402, 220 nF, X7R, 16 V capacitors** across the 12 additional lanes. The x8 modification needs four additional lanes (eight capacitors).
+Each additional lane needs two AC-coupling capacitors. If the pads are unpopulated, the common x16 modification uses **24 x 0402, 220 nF, X7R, 16 V capacitors** across the 12 additional lanes. The x8 modification needs four additional lanes (eight capacitors).
 
 Some board variants, including certain ASUS and Inno3D cards, may already have the required capacitors fitted. Check the actual PCB and revision before modifying anything; do not solder components that are already present. Hardware work is not covered by this project.
 
