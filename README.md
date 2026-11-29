@@ -2,77 +2,117 @@
 
 [![Build](https://github.com/kagenouReal/P2UNLOCK/actions/workflows/build.yml/badge.svg)](https://github.com/kagenouReal/P2UNLOCK/actions/workflows/build.yml)
 
-P2UNLOCK is a Windows CLI tool and auto-start service for NVIDIA P104-100 and P104-101 cards. It can request a wider PCIe link (x8/x16) and, independently, Gen2 link speed.
+P2UNLOCK is a Windows x64 CLI utility and auto-start service for NVIDIA P104-100 and P104-101 mining GPUs. It requests PCIe link widths of x8 or x16 and link speeds of Gen1 or Gen2.
 
 **Status: Beta**
 
 ## Download
 
-Get `P2UNLOCK-windows-x64-v0.2.0.zip` from the [latest release](https://github.com/kagenouReal/P2UNLOCK/releases). It contains `P2UNLOCK.exe` and the bundled Seavo driver.
+Download the Windows x64 package from the [Releases page](https://github.com/kagenouReal/P2UNLOCK/releases). The tool ZIP contains `P2UNLOCK.exe` and the bundled Seavo driver.
+
+The Qi Fix driver package is a separate release asset. It is only required when using Gen2.
+
+## Two independent settings
+
+P2UNLOCK controls link width and link speed separately:
+
+- **Width** (`width 8` or `width 16`) requests the number of PCIe lanes.
+- **Generation** (`gen 1` or `gen 2`) requests the PCIe link speed.
+
+Changing width does not enable Gen2. Changing generation does not add PCIe lanes. You can use x8 or x16 at Gen1 and leave the Gen2 setting untouched.
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit.
-- One NVIDIA P104-100 or P104-101 card.
-- Administrator privileges and Secure Boot disabled.
+- Windows 10 or Windows 11, 64-bit.
+- NVIDIA P104-100 or P104-101.
+- Administrator privileges.
+- Secure Boot disabled.
 - An iGPU or another GPU for display output.
-
-Gen2 is optional. **To use `gen 2`, install NVIDIA 582.99 DCH with Qi Fix 0.2 first.** Width changes can be used at Gen1 without enabling Gen2.
-
-## Gen2 driver
-
-1. Remove the current NVIDIA driver with DDU in Safe Mode, then restart.
-2. Download [NVIDIA 582.99 DCH](https://us.download.nvidia.com/Windows/Quadro_Certified/582.99/582.99-quadro-rtx-desktop-notebook-win10-win11-64bit-international-dch-whql.exe) and extract it with 7-Zip.
-3. Download `582.99-qi-p104-gen2-minimal.zip` (Qi Fix 0.2) from the release assets. Extract it into the same folder and replace the existing files.
-4. Run `setup.exe` and restart Windows.
-5. Device Manager should show the P104 with **Qi Fix 0.2**, driver version **32.0.15.8299**.
-
-[NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher) has a different purpose: it provides 3D-acceleration patches for mining cards, with P1XX driver versions listed by display configuration. That is not the WDDM driver path used by this Gen2 setup. **Use Qi Fix 0.2 for `gen 2`; NVIDIA-patcher is not a replacement.**
 
 ## Quick start
 
-Run from an Administrator terminal in the extracted folder:
+Extract the ZIP, open an Administrator terminal in the extracted folder, then run:
 
 ```powershell
-.\P2UNLOCK.exe scan
-.\P2UNLOCK.exe install
-.\P2UNLOCK.exe width 16
-.\P2UNLOCK.exe gen 2
-.\P2UNLOCK.exe status
-.\P2UNLOCK.exe bw
+.\\P2UNLOCK.exe scan
+.\\P2UNLOCK.exe install
+.\\P2UNLOCK.exe width 16
+.\\P2UNLOCK.exe gen 2
+.\\P2UNLOCK.exe status
+.\\P2UNLOCK.exe bw
 ```
 
-The width and generation settings are independent. To use x8/x16 at Gen1, run `width 8` or `width 16` and skip `gen 2`.
+For x16 at Gen1, run `width 16` and **skip** `gen 2`. Use `width 8` instead if your card, capacitors, or upstream slot only support x8.
 
-`install` copies P2UNLOCK to Program Files and registers the auto-start service.
+`install` copies P2UNLOCK to Program Files and registers its auto-start Windows service.
+
+## Gen2 driver requirement
+
+**The `gen 2` command requires NVIDIA 582.99 DCH with Qi Fix 0.2 installed.** Do not run `gen 2` with an unpatched driver or with a different mining-card 3D patch.
+
+1. Use DDU in Safe Mode to remove the current NVIDIA driver, then restart Windows.
+2. Download the official [NVIDIA 582.99 DCH driver](https://us.download.nvidia.com/Windows/Quadro_Certified/582.99/582.99-quadro-rtx-desktop-notebook-win10-win11-64bit-international-dch-whql.exe).
+3. Extract the driver package with 7-Zip.
+4. Download `582.99-qi-p104-gen2-minimal.zip` (Qi Fix 0.2) from the P2UNLOCK release assets. Extract it into the same driver folder and replace the existing files.
+5. Run `setup.exe` from that folder and restart Windows.
+6. In Device Manager, confirm that the P104 driver identifies **Qi Fix 0.2** and reports version **32.0.15.8299**.
+
+The Qi driver modification is separate from P2UNLOCK. It provides the WDDM driver path required by this project's Gen2 workflow. Width-only use at Gen1 does not require enabling Gen2.
+
+## Why Qi Fix 0.2 is required (not NVIDIA-patcher)
+
+[NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher) has a different goal: its published project description is to add 3D acceleration support to mining GPUs. Its Windows guide selects patched driver versions according to the GPU used for display output. That 3D-enablement path is not interchangeable with the WDDM changes required by P2UNLOCK's Gen2 workflow.
+
+The difference is visible in the specific driver packages compared for this project:
+
+| Area | NVIDIA-patcher 582.66 P1XX 3D patch | Qi Fix 0.2 on NVIDIA 582.99 |
+| --- | --- | --- |
+| INF entry | Adds P104 device entries as GTX 1070/1080 in `nvaci.inf`. | Calls `raincandy_unlock_wddm_mode_addreg` from `nvac.inf`. |
+| WDDM settings | Adds `AdapterType=1` and `EnableMsHybrid=1`, but does not set `GridLicensedFeatures=15`. | Sets `AdapterType=1`, `EnableMsHybrid=1`, and `GridLicensedFeatures=15`. |
+| Display INF | No P104 entry in `nv_dispi.inf`. | Comments the P104 entries out of the normal display path in `nv_disp.inf`. |
+| Kernel patch | Uses a different `nvlddmkm.sys` patch (signature begins `89617F75`). | Uses the Qi WDDM-related `nvlddmkm.sys` patch (signature begins `5414A7C1`). |
+
+In the 582.66 package examined here, the 3D patch could enable rendering, but the PCIe link still retrained to Gen1 x4 under rendering load. It did not provide the WDDM behavior needed to keep the Gen2 link in this P2UNLOCK setup. Qi Fix 0.2 changes that driver path, which is why **P2UNLOCK requires the 582.99 + Qi Fix 0.2 combination for `gen 2`**.
+
+This comparison refers to the specific 582.66 and 582.99 packages inspected; NVIDIA-patcher's published driver matrix can change between releases and display configurations. NVIDIA-patcher remains useful for its 3D-acceleration purpose, but it is not a substitute for Qi Fix 0.2 here.
+
+## PCIe width and hardware requirements
+
+P104 mining cards are commonly encountered running at **PCIe Gen1 x4**. P2UNLOCK can request x8 or x16, but software cannot create physical PCIe lanes. The final negotiated width depends on the card's PCB routing, populated AC-coupling capacitors, motherboard/slot wiring, and other parts of the PCIe link.
+
+Each additional PCIe lane requires two AC-coupling capacitors:
+
+| Target width from x4 | Additional lanes | Capacitors needed |
+| --- | ---: | ---: |
+| x8 | 4 | 8 |
+| x16 | 12 | 24 |
+
+For boards with empty capacitor positions, the commonly used component is **0402, 220 nF, X7R, 16 V**. The x16 modification requires 24 capacitors across the 12 additional lanes; x8 requires eight across four lanes.
+
+Some ASUS and Inno3D board variants may already have the required capacitors populated from the factory. Check the exact card model and PCB revision before doing any hardware work. **Do not solder capacitors onto positions that are already populated.** P2UNLOCK does not perform or verify this physical modification.
+
+The motherboard and slot must also provide enough electrically connected lanes. A physical x16 slot is not necessarily wired for x16 operation. In GPU-Z, the value before `@` is the reported link capability; the value after `@` shows the current negotiated link width and speed.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
 | `scan` | Inspect the GPU and upstream PCIe link. |
-| `install` | Install P2UNLOCK and start the service. |
-| `width 8\|16` | Request x8 or x16 link width. |
-| `gen 1\|2` | Set Gen1 or Gen2 link speed. |
+| `install` | Install P2UNLOCK and register/start its service. |
+| `width 8` / `width 16` | Request x8 or x16 link width. |
+| `gen 1` / `gen 2` | Request Gen1 or Gen2 link speed. |
 | `status` | Show the saved profile and link state. |
 | `bw` | Measure CUDA transfer bandwidth. |
 | `uninstall` | Remove the service, profile, and installed files. |
 
-## PCIe width
+## Supported GPUs and forks
 
-P104 cards commonly start at PCIe Gen1 x4. P2UNLOCK can request x8 or x16, but software cannot create physical lanes. The negotiated width depends on the card's PCB, lane routing, AC-coupling capacitors, and the upstream PCIe slot.
+This build accepts only these PCI device IDs:
 
-Each additional lane needs two AC-coupling capacitors. If the pads are unpopulated, the common x16 modification uses **24 x 0402, 220 nF, X7R, 16 V capacitors** across the 12 additional lanes. The x8 modification needs four additional lanes (eight capacitors).
+- **P104-100** — `10DE:1B87`
+- **P104-101** — `10DE:1BC7`
 
-Some board variants, including certain ASUS and Inno3D cards, may already have the required capacitors fitted. Check the actual PCB and revision before modifying anything; do not solder components that are already present. Hardware work is not covered by this project.
-
-GPU-Z may show x16 as the declared maximum. The value after `@` is the negotiated link width and speed.
-
-## Supported GPUs
-
-This build accepts NVIDIA P104-100 (`10DE:1B87`) and P104-101 (`10DE:1BC7`) only. Other GPUs are rejected by device validation.
-
-The register-level approach may be useful as a starting point for other hardware. Fork the project and adapt it for your own GPU; support for other devices is outside the scope of this build.
+Other GPUs are intentionally rejected by device validation. The register-level approach may be adaptable to other hardware, but this project does not claim compatibility with other GPUs. You are welcome to fork the source, research the target card, and maintain a separate build for other devices.
 
 ## Build
 
@@ -83,13 +123,15 @@ cmake --preset windows-msvc-x64
 cmake --build --preset windows-msvc-x64 --config Release
 ```
 
-## Safety
+## Security
 
-P2UNLOCK uses a third-party kernel driver with physical-memory access and modifies PCIe configuration registers. The bundled Seavo driver is SHA-256 checked before loading, but it is not developed by this project. Use the tool only on hardware you own and at your own risk.
+P2UNLOCK uses the third-party Seavo kernel driver for low-level physical-memory access. Its SHA-256 is checked before loading so the tool can reject a file that does not match the expected driver. Hash verification checks file integrity; it does not make a third-party driver risk-free. Review the driver and use P2UNLOCK only on hardware you own.
 
-## Credits
+## Qi driver patch credits
 
-**Driver patch:** Qi Fix 0.2 is a separate NVIDIA 582.99 DCH driver modification. Thanks to **Qi, Hinata, GreenDamTan, and Rain Candy** for their work on that driver patch. These credits refer to the driver patch, not to P2UNLOCK's source code.
+Gen2 support depends on the separate **NVIDIA 582.99 DCH + Qi Fix 0.2** driver modification. Thanks to **Qi, Hinata, GreenDamTan, and Rain Candy** for creating and contributing to that driver patch.
+
+These credits apply **only to the Qi driver patch**. They are not credits for P2UNLOCK's source code or software development.
 
 ## License
 
