@@ -255,7 +255,12 @@ L"restored.\n";
 return 0;
 }
 int run_install() {
-static_cast<void>(pseries::platform::stop_p2unlock_service());
+const auto stopped = pseries::platform::stop_p2unlock_service();
+if (!stopped.has_value()) {
+std::cerr << "Install failed: could not stop the existing service: "
+<< stopped.error().message << '\\n';
+return 1;
+}
 wchar_t path[MAX_PATH]{};
 const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
 if (length == 0 || length == MAX_PATH) {
@@ -287,7 +292,12 @@ std::wcout << L"P2UNLOCK installed to "
 return 0;
 }
 int run_uninstall() {
-static_cast<void>(pseries::platform::stop_p2unlock_service());
+const auto stopped = pseries::platform::stop_p2unlock_service();
+if (!stopped.has_value()) {
+std::cerr << "Uninstall failed: could not stop the service: "
+<< stopped.error().message << '\\n';
+return 1;
+}
 const auto removed = pseries::platform::uninstall_p2unlock_service();
 if (!removed.has_value()) {
 std::cerr << "Uninstall failed: " << removed.error().message << '\n';
