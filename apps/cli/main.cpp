@@ -56,6 +56,10 @@ return std::string(value.begin(), value.end());
 std::wstring wide_text(const std::string& value) {
 return std::wstring(value.begin(), value.end());
 }
+int report_service_response(const std::string& response) {
+std::cout << response << '\n';
+return response.rfind("ERR ", 0) == 0 ? 1 : 0;
+}
 std::wstring bdf_text(const pseries::PciBdf& bdf) {
 std::wostringstream stream;
 stream << std::hex << std::uppercase << std::setfill(L'0')
@@ -171,8 +175,7 @@ int run_status() {
 std::string response;
 const auto sent = pseries::platform::send_service_command("STATUS", response);
 if (sent.has_value()) {
-std::cout << response << '\n';
-return 0;
+return report_service_response(response);
 }
 return run_direct_status();
 }
@@ -203,8 +206,7 @@ return 2;
 }
 std::string response;
 if (pseries::platform::send_service_command("WIDTH " + value, response).has_value()) {
-std::cout << response << '\n';
-return 0;
+return report_service_response(response);
 }
 const auto applied = pseries::platform::apply_p104_width(
 static_cast<std::uint8_t>(lanes));
@@ -230,8 +232,7 @@ const std::string request =
 generation == pseries::LinkGeneration::gen1 ? "GEN 1" : "GEN 2";
 std::string response;
 if (pseries::platform::send_service_command(request, response).has_value()) {
-std::cout << response << '\n';
-return 0;
+return report_service_response(response);
 }
 const auto applied = pseries::platform::apply_p104_generation(generation);
 if (!applied.has_value()) {

@@ -147,7 +147,7 @@ ErrorCode::invalid_recovery_state,
 return make_p104_profile(generation, lanes);
 }
 std::string service_error(const char* operation, const Error& error) {
-return std::string(operation) + ": " + error.message;
+return "ERR " + std::string(operation) + ": " + error.message;
 }
 std::string handle_service_command(const std::string& command) {
 std::istringstream stream(command);

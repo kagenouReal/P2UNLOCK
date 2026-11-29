@@ -281,7 +281,7 @@ const PciBdf& upstream_bdf,
 std::uint8_t requested_lanes,
 std::uint8_t accepted_lanes,
 LinkGeneration target_generation) {
-for (unsigned attempt = 0; attempt < 40; ++attempt) {
+for (unsigned attempt = 0; attempt < 100; ++attempt) {
 const auto gpu = inspect_pcie_link(backend, allocations, gpu_bdf);
 const auto upstream = inspect_pcie_link(backend, allocations, upstream_bdf);
 if (gpu.has_value() && upstream.has_value() &&
