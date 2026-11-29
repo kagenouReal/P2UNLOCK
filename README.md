@@ -10,7 +10,7 @@ P2UNLOCK is a Windows x64 CLI utility and auto-start service for NVIDIA P104-100
 
 Download the Windows x64 package from the [Releases page](https://github.com/kagenouReal/P2UNLOCK/releases). The tool ZIP contains `P2UNLOCK.exe` and the bundled Seavo driver.
 
-The Qi Fix driver package is a separate release asset. It is only required when using Gen2. The corrected package is named `582.99-qi-p104-gen2-simple.zip`.
+The Qi Fix driver package is a separate release asset. It is only required when using Gen2.
 
 ## Two independent settings
 
@@ -53,11 +53,9 @@ For x16 at Gen1, run `width 16` and **skip** `gen 2`. Use `width 8` instead if y
 1. Use DDU in Safe Mode to remove the current NVIDIA driver, then restart Windows.
 2. Download the official [NVIDIA 582.99 DCH driver](https://us.download.nvidia.com/Windows/Quadro_Certified/582.99/582.99-quadro-rtx-desktop-notebook-win10-win11-64bit-international-dch-whql.exe).
 3. Extract the driver package with 7-Zip.
-4. Download `582.99-qi-p104-gen2-simple.zip` (Qi Fix 0.2) from the P2UNLOCK release assets. Extract it into the extracted NVIDIA driver folder and choose **Replace all**. The archive uses the driver folder structure, so it overlays the original files.
+4. Download `582.99-qi-p104-gen2-minimal(Fixed).zip` (Qi Fix 0.2) from the P2UNLOCK release assets. Extract it into the same NVIDIA driver folder and choose **Replace all**.
 5. Run `setup.exe` from that folder and restart Windows.
 6. In Device Manager, confirm that the P104 driver identifies **Qi Fix 0.2** and reports version **32.0.15.8299**.
-
-The previous Qi archive could cause the installer error **“Required files are missing”** because it omitted four files referenced by `DisplayDriver.nvi`: `flxconnect64.dll`, `flxcore64.dll`, `grid-proxy-credentials.ps1`, and `grid-third-party-licenses.txt`. The corrected `simple` archive includes these files and the required `setup.cfg` configuration. Keep the original NVIDIA driver folder intact and apply the archive as an overlay; do not replace the `Display.Driver` folder itself.
 
 The Qi driver modification is separate from P2UNLOCK. It provides the WDDM driver path required by this project's Gen2 workflow. Width-only use at Gen1 does not require enabling Gen2.
 
