@@ -67,14 +67,16 @@ The difference is visible in the specific driver packages compared for this proj
 
 | Area | NVIDIA-patcher 582.66 P1XX 3D patch | Qi Fix 0.2 on NVIDIA 582.99 |
 | --- | --- | --- |
-| INF entry | Adds P104 device entries as GTX 1070/1080 in `nvaci.inf`. | Calls `raincandy_unlock_wddm_mode_addreg` from `nvac.inf`. |
-| WDDM settings | Adds `AdapterType=1` and `EnableMsHybrid=1`, but does not set `GridLicensedFeatures=15`. | Sets `AdapterType=1`, `EnableMsHybrid=1`, and `GridLicensedFeatures=15`. |
-| Display INF | No P104 entry in `nv_dispi.inf`. | Comments the P104 entries out of the normal display path in `nv_disp.inf`. |
+| INF entry | `nvaci.inf:483-484` and `18471-18472` register P104 as GTX 1070/1080. | `nvac.inf:2389` calls `raincandy_unlock_wddm_mode_addreg`. |
+| WDDM settings | `nvaci.inf:9992-9993` sets `AdapterType=1` and `EnableMsHybrid=1`. It does not set `GridLicensedFeatures=15`; the `11219` block is only a `DelReg`. | `nvac.inf:18723-18726` sets `AdapterType=1`, `EnableMsHybrid=1`, and `GridLicensedFeatures=15`. |
+| Display INF | No P104 entry in `nv_dispi.inf`. | `nv_disp.inf:338-361` comments the P104 entries out of the normal display path. |
 | Kernel patch | Uses a different `nvlddmkm.sys` patch (signature begins `89617F75`). | Uses the Qi WDDM-related `nvlddmkm.sys` patch (signature begins `5414A7C1`). |
 
 In the 582.66 package examined here, the 3D patch could enable rendering, but the PCIe link still retrained to Gen1 x4 under rendering load. It did not provide the WDDM behavior needed to keep the Gen2 link in this P2UNLOCK setup. Qi Fix 0.2 changes that driver path, which is why **P2UNLOCK requires the 582.99 + Qi Fix 0.2 combination for `gen 2`**.
 
-This comparison refers to the specific 582.66 and 582.99 packages inspected; NVIDIA-patcher's published driver matrix can change between releases and display configurations. NVIDIA-patcher remains useful for its 3D-acceleration purpose, but it is not a substitute for Qi Fix 0.2 here.
+An original-driver workaround was also examined, but it was not retained: the driver and link-control paths could compete, and watchdog/retraining during rendering could drop the link back to Gen1 x4. This project documents the Qi 582.99 path for Gen2 rather than recommending that unreliable route.
+
+The INF paths and line numbers above refer to the specific 582.66 and 582.99 packages inspected; they can change in other builds. NVIDIA-patcher's published driver matrix also changes between releases and display configurations. NVIDIA-patcher remains useful for its 3D-acceleration purpose, but it is not a substitute for Qi Fix 0.2 in this P2UNLOCK Gen2 workflow.
 
 ## PCIe width and hardware requirements
 
