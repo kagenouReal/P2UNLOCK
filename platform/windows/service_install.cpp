@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include <winsvc.h>
 #include <cstddef>
+#include <filesystem>
 #include <string>
 #include <string_view>
 namespace pseries::platform {
@@ -131,6 +132,72 @@ quoted.append(backslashes * 2, L'\\');
 quoted.push_back(L'"');
 return quoted;
 }
+std::wstring expanded_path(const wchar_t* expression, const wchar_t* fallback) {
+const DWORD length = ExpandEnvironmentStringsW(expression, nullptr, 0);
+if (length == 0) {
+return fallback;
+}
+std::wstring result(length, L'\0');
+if (ExpandEnvironmentStringsW(expression, result.data(), length) != length) {
+return fallback;
+}
+result.resize(length - 1);
+return result;
+}
+std::wstring program_files_root() {
+std::wstring root = expanded_path(L"%ProgramW6432%", L"");
+if (root.empty()) {
+root = expanded_path(L"%ProgramFiles%", L"");
+}
+if (root.empty()) {
+root = L"C:\\Program Files";
+}
+return root;
+}
+Error file_error(const char* operation, const std::error_code& error) {
+return Error{
+ErrorCode::service_error,
+std::string(operation) + " failed: " + error.message()};
+}
+Result<void> copy_one_file(
+const std::filesystem::path& source,
+const std::filesystem::path& destination) {
+std::error_code ec;
+if (!std::filesystem::exists(source, ec) || ec) {
+return Result<void>{};
+}
+if (std::filesystem::equivalent(source, destination, ec) && !ec) {
+return Result<void>{};
+}
+ec.clear();
+std::filesystem::create_directories(destination.parent_path(), ec);
+if (ec) {
+return Result<void>{{file_error("Create install directory", ec)}};
+}
+ec.clear();
+std::filesystem::copy_file(
+source,
+destination,
+std::filesystem::copy_options::overwrite_existing,
+ec);
+if (ec) {
+return Result<void>{{file_error(
+("Copy " + source.filename().string()).c_str(), ec)}};
+}
+return Result<void>{};
+}
+Result<void> remove_tree(const std::filesystem::path& path) {
+std::error_code ec;
+if (!std::filesystem::exists(path, ec) || ec) {
+return Result<void>{};
+}
+std::filesystem::remove_all(path, ec);
+if (ec) {
+return Result<void>{{file_error(
+("Remove " + path.string()).c_str(), ec)}};
+}
+return Result<void>{};
+}
 void set_service_description(SC_HANDLE service, const std::wstring& driver_path) {
 if (driver_path.empty()) {
 return;
@@ -140,6 +207,103 @@ SERVICE_DESCRIPTIONW value{};
 value.lpDescription = description.data();
 ChangeServiceConfig2W(service, SERVICE_CONFIG_DESCRIPTION, &value);
 }
+}
+std::wstring installed_p2unlock_directory() {
+return program_files_root() + L"\\P2UNLOCK";
+}
+std::wstring installed_p2unlock_executable() {
+return installed_p2unlock_directory() + L"\\P2UNLOCK.exe";
+}
+Result<void> install_p2unlock_program_files(const std::wstring& source_exe) {
+if (source_exe.empty()) {
+return Result<void>{{Error{
+ErrorCode::invalid_argument,
+"Source executable path must not be empty"}}};
+}
+const std::filesystem::path source_path(source_exe);
+std::error_code ec;
+if (!std::filesystem::exists(source_path, ec) || ec) {
+return Result<void>{{Error{
+ErrorCode::invalid_configuration,
+"Source executable not found: " + source_path.string()}}};
+}
+const auto source_dir = source_path.parent_path();
+const auto install_dir = std::filesystem::path(installed_p2unlock_directory());
+const auto bundled_driver =
+source_dir / L"drivers" / L"SvIoCtrlx64.sys";
+ec.clear();
+if (!std::filesystem::exists(bundled_driver, ec) || ec) {
+return Result<void>{{Error{
+ErrorCode::invalid_configuration,
+"Bundled Seavo driver not found: " + bundled_driver.string()}}};
+}
+auto copied = copy_one_file(source_path, install_dir / L"P2UNLOCK.exe");
+if (!copied.has_value()) {
+return copied;
+}
+copied = copy_one_file(bundled_driver, install_dir / L"drivers" / L"SvIoCtrlx64.sys");
+if (!copied.has_value()) {
+return copied;
+}
+const wchar_t* runtime_dlls[] = {
+L"libc++.dll",
+L"libunwind.dll",
+L"libwinpthread-1.dll",
+L"libgcc_s_seh-1.dll",
+L"libstdc++-6.dll"};
+for (const wchar_t* name : runtime_dlls) {
+copied = copy_one_file(source_dir / name, install_dir / name);
+if (!copied.has_value()) {
+return copied;
+}
+}
+return Result<void>{};
+}
+Result<void> uninstall_p2unlock_program_files() {
+const std::wstring installed_exe = installed_p2unlock_executable();
+wchar_t current_path[MAX_PATH]{};
+const DWORD current_length = GetModuleFileNameW(nullptr, current_path, MAX_PATH);
+std::error_code ec;
+const bool running_from_install =
+current_length != 0 && current_length < MAX_PATH &&
+std::filesystem::equivalent(
+std::filesystem::path(std::wstring(current_path, current_length)),
+std::filesystem::path(installed_exe),
+ec) &&
+!ec;
+if (running_from_install) {
+const auto install_dir = std::filesystem::path(installed_p2unlock_directory());
+for (std::filesystem::recursive_directory_iterator it(install_dir, ec), end;
+it != end;
+it.increment(ec)) {
+if (ec) {
+break;
+}
+if (!it->is_regular_file(ec) || ec) {
+continue;
+}
+if (std::filesystem::equivalent(it->path(), installed_exe, ec) && !ec) {
+continue;
+}
+ec.clear();
+std::filesystem::remove(it->path(), ec);
+}
+if (!MoveFileExW(
+installed_exe.c_str(),
+nullptr,
+MOVEFILE_DELAY_UNTIL_REBOOT)) {
+return Result<void>{{service_error(
+"Schedule installed executable deletion", GetLastError())}};
+}
+} else {
+auto removed = remove_tree(installed_p2unlock_directory());
+if (!removed.has_value()) {
+return removed;
+}
+}
+const std::wstring program_data =
+expanded_path(L"%ProgramData%", L"C:\\ProgramData") + L"\\P2UNLOCK";
+return remove_tree(program_data);
 }
 Result<void> install_p2unlock_service(
 const std::wstring& exe_path,

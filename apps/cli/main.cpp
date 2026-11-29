@@ -67,22 +67,18 @@ return stream.str();
 }
 void print_help() {
 std::wcout
-<< L"P2UNLOCK - P104-100/P104-101 unlock and verification tool\n\n"
+<< L"P2UNLOCK - P104-100/P104-101 unlock tool\n\n"
 << L"Commands:\n"
-<< L"  install              register the auto-start service\n"
-<< L"  uninstall            remove service and saved profile\n"
-<< L"  scan                 read-only topology and link inspection\n"
-<< L"  status               show saved profile and declared/negotiated width\n"
-<< L"  width 8|16           unlock lane count (x8 or x16)\n"
-<< L"  gen 1|2              unlock link speed (Gen1 or Gen2)\n"
-<< L"  revert               clear profile and restore negotiated declaration\n"
-<< L"  verify               CUDA full-buffer and inverse check\n"
-<< L"  bw                   CUDA bandwidth (pinned host, P104 BDF)\n\n"
+<< L"  install       copy to Program Files and start service\n"
+<< L"  width 8|16    unlock lanes\n"
+<< L"  gen 1|2       unlock link speed\n"
+<< L"  status        show profile and link\n"
+<< L"  bw            check real bandwidth\n"
+<< L"  uninstall     remove service and files\n\n"
 << L"Notes:\n"
-<< L"  install registers the service only; use width/gen to set the profile.\n"
-<< L"  Example: install -> width 8 -> gen 2.\n"
-<< L"  width changes lanes; gen changes speed. Run both if needed.\n"
-<< L"  uninstall requires a PC restart to return fully to stock.\n";
+<< L"  Run as Administrator with Secure Boot off.\n"
+<< L"  Example: install -> width 8 -> gen 2 -> status -> bw\n"
+<< L"  Restart after uninstall to return to stock.\n";
 }
 void print_link_inspection(
 const wchar_t* label,
@@ -135,55 +131,6 @@ model_name(target.get().gpu_device_id), target.get().gpu_bdf, gpu.get());
 print_link_inspection(L"Upstream bridge", target.get().upstream_bdf, upstream.get());
 std::wcout << L"Width unlocks: x8/x16; speed unlock: Gen2. "
 L"Both declare x16 to reporting tools.\n";
-return 0;
-}
-int run_verify() {
-const auto driver = pseries::platform::default_driver_path();
-const auto target = pseries::platform::resolve_p104_target_topology(driver);
-if (!target.has_value()) {
-std::cerr << "Verify failed: " << target.error().message << '\n';
-return 1;
-}
-const auto loaded = pseries::platform::SeavoBackend::load(driver);
-if (!loaded.has_value()) {
-std::cerr << "Driver load failed: " << loaded.error().message << '\n';
-return 1;
-}
-const auto gpu = pseries::platform::inspect_pcie_link(
-*loaded.get(), target.get().allocations, target.get().gpu_bdf);
-const auto upstream = pseries::platform::inspect_pcie_link(
-*loaded.get(), target.get().allocations, target.get().upstream_bdf);
-static_cast<void>(loaded.get()->close());
-if (!gpu.has_value() || !upstream.has_value()) {
-std::cerr << "Link inspection failed\n";
-return 1;
-}
-const auto generation = gpu.get().link.current_generation;
-if ((generation != pseries::LinkGeneration::gen1 &&
-generation != pseries::LinkGeneration::gen2) ||
-upstream.get().link.current_generation != generation ||
-gpu.get().link.negotiated_width.lanes !=
-upstream.get().link.negotiated_width.lanes ||
-gpu.get().link.training_state != pseries::LinkTrainingState::stable ||
-upstream.get().link.training_state != pseries::LinkTrainingState::stable) {
-std::cerr << "Both ends must be at a stable matching Gen1 or Gen2 link\n";
-return 1;
-}
-const auto cuda = pseries::platform::verify_cuda_full_buffer_and_inverse();
-if (!cuda.has_value()) {
-std::cerr << "CUDA verification failed: " << cuda.error().message << '\n';
-return 1;
-}
-std::wcout << L"VERIFIED: "
-<< generation_name(generation)
-<< L" x"
-<< static_cast<unsigned>(gpu.get().link.negotiated_width.lanes)
-<< L"; declared x"
-<< static_cast<unsigned>(gpu.get().link.maximum_width.has_value()
-? gpu.get().link.maximum_width->lanes
-: 0)
-<< L"; CUDA full buffer and inverse passed ("
-<< cuda.get().bytes << L" bytes).\n";
 return 0;
 }
 int run_direct_status() {
@@ -317,8 +264,15 @@ if (length == 0 || length == MAX_PATH) {
 std::cerr << "Could not resolve the executable path\n";
 return 1;
 }
+const auto staged = pseries::platform::install_p2unlock_program_files(
+std::wstring(path, length));
+if (!staged.has_value()) {
+std::cerr << "Install failed: " << staged.error().message << '\n';
+return 1;
+}
 const auto installed = pseries::platform::install_p2unlock_service(
-std::wstring(path, length), pseries::platform::default_driver_path());
+pseries::platform::installed_p2unlock_executable(),
+pseries::platform::default_driver_path());
 if (!installed.has_value()) {
 std::cerr << "Install failed: " << installed.error().message << '\n';
 return 1;
@@ -329,7 +283,9 @@ std::cerr << "Service installed but could not be started: "
 << started.error().message << '\n';
 return 1;
 }
-std::wcout << L"P2UNLOCK service installed and started.\n";
+std::wcout << L"P2UNLOCK installed to "
+<< pseries::platform::installed_p2unlock_directory() << L".\n"
+<< L"Service P2UNLOCK registered and started.\n";
 return 0;
 }
 int run_uninstall() {
@@ -346,46 +302,16 @@ if (!journal_cleared.has_value()) {
 std::cerr << "Warning: transaction journal was not cleared: "
 << journal_cleared.error().message << '\n';
 }
-std::wcout << L"P2UNLOCK service removed and saved profile cleared.\n"
+const auto files_removed =
+pseries::platform::uninstall_p2unlock_program_files();
+if (!files_removed.has_value()) {
+std::cerr << "Warning: installed files were not removed: "
+<< files_removed.error().message << '\n';
+}
+std::wcout << L"Service P2UNLOCK removed and saved profile cleared.\n"
+<< L"Program Files and ProgramData copies removed; restart completes cleanup "
+L"if uninstall was run from the installed copy.\n"
 << L"Restart the PC if you want to return fully to stock Gen1 x4.\n";
-return 0;
-}
-int run_revert() {
-std::string response;
-const auto sent = pseries::platform::send_service_command("REVERT", response);
-if (sent.has_value()) {
-std::cout << response << '\n';
-return 0;
-}
-static_cast<void>(pseries::platform::clear_p104_service_profile());
-const auto request_driver = pseries::platform::default_driver_path();
-const auto target = pseries::platform::resolve_p104_target_topology(request_driver);
-if (!target.has_value()) {
-std::cerr << "Revert failed: " << target.error().message << '\n';
-return 1;
-}
-pseries::platform::P104DeclarationRequest request{};
-request.driver_path = request_driver;
-request.gpu_bdf = target.get().gpu_bdf;
-request.upstream_bdf = target.get().upstream_bdf;
-request.gpu_vendor_id = target.get().gpu_vendor_id;
-request.gpu_device_id = target.get().gpu_device_id;
-request.upstream_vendor_id = target.get().upstream_vendor_id;
-request.upstream_device_id = target.get().upstream_device_id;
-request.allocations = target.get().allocations;
-const auto restored = pseries::platform::execute_p104_declaration_negotiated(request);
-if (!restored.has_value()) {
-std::cerr << "Revert failed: " << restored.error().message << '\n';
-return 1;
-}
-const auto journal_cleared =
-pseries::platform::clear_transaction_journal(p104_journal_path);
-if (!journal_cleared.has_value()) {
-std::cerr << "Revert failed: " << journal_cleared.error().message << '\n';
-return 1;
-}
-std::wcout << L"Saved profile cleared and declaration restored to the "
-L"negotiated width.\n";
 return 0;
 }
 }
@@ -412,17 +338,11 @@ return run_uninstall();
 if (command == L"scan" && argc == 2) {
 return run_scan();
 }
-if (command == L"verify" && argc == 2) {
-return run_verify();
-}
 if (command == L"bw" && argc == 2) {
 return run_bandwidth();
 }
 if (command == L"status" && argc == 2) {
 return run_status();
-}
-if (command == L"revert" && argc == 2) {
-return run_revert();
 }
 if (command == L"width" && argc == 3) {
 return run_width(narrow_text(argv[2]));
