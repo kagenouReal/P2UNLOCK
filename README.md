@@ -27,7 +27,7 @@ Gen2 is optional. **To use `gen 2`, install NVIDIA 582.99 DCH with Qi Fix 0.2 fi
 4. Run `setup.exe` and restart Windows.
 5. Device Manager should show the P104 with **Qi Fix 0.2**, driver version **32.0.15.8299**.
 
-[NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher) has a different purpose: its Windows instructions provide 3D-acceleration patches for mining cards, including P1XX driver builds such as 582.66. That is not the same as the WDDM changes used by this Gen2 setup. **Do not use the 582.66 3D patch as a replacement for Qi Fix 0.2 when running `gen 2`.**
+[NVIDIA-patcher](https://github.com/dartraiden/NVIDIA-patcher) has a different purpose: it provides 3D-acceleration patches for mining cards, with P1XX driver versions listed by display configuration. That is not the WDDM driver path used by this Gen2 setup. **Use Qi Fix 0.2 for `gen 2`; NVIDIA-patcher is not a replacement.**
 
 ## Quick start
 
