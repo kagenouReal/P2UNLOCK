@@ -325,11 +325,4 @@ return finish(Result<CudaBandwidth>{bandwidth});
 Result<CudaBandwidth> measure_cuda_bandwidth() {
 return run_cuda_transfer(64u * 1024u * 1024u, 3);
 }
-Result<CudaVerification> verify_cuda_full_buffer_and_inverse() {
-const auto measured = run_cuda_transfer(4u * 1024u * 1024u, 1);
-if (!measured.has_value()) {
-return Result<CudaVerification>{{measured.error()}};
-}
-return Result<CudaVerification>{CudaVerification{measured.get().bytes}};
-}
 }
