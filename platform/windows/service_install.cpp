@@ -447,19 +447,50 @@ return Result<void>{};
 return Result<void>{{service_error("Open P2UNLOCK service", error)}};
 }
 const ScopedServiceHandle service(raw_service);
-SERVICE_STATUS status{};
-if (!ControlService(service.get(), SERVICE_CONTROL_STOP, &status)) {
+const ULONGLONG deadline = GetTickCount64() + 10000;
+while (GetTickCount64() < deadline) {
+SERVICE_STATUS current{};
+if (!QueryServiceStatus(service.get(), &current)) {
+return Result<void>{{service_error(
+"Query P2UNLOCK service before stop", GetLastError())}};
+}
+if (current.dwCurrentState == SERVICE_STOPPED) {
+return Result<void>{};
+}
+if (current.dwCurrentState == SERVICE_STOP_PENDING) {
+break;
+}
+if (current.dwCurrentState != SERVICE_RUNNING &&
+current.dwCurrentState != SERVICE_PAUSED) {
+Sleep(100);
+continue;
+}
+SERVICE_STATUS requested{};
+if (ControlService(service.get(), SERVICE_CONTROL_STOP, &requested)) {
+break;
+}
 const DWORD error = GetLastError();
 if (error == ERROR_SERVICE_NOT_ACTIVE ||
 error == ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
-return Result<void>{};
+Sleep(100);
+continue;
 }
 return Result<void>{{service_error("Stop P2UNLOCK service", error)}};
 }
-if (!wait_for_service_state(service.get(), SERVICE_STOPPED, 10000)) {
+while (true) {
+SERVICE_STATUS current{};
+if (!QueryServiceStatus(service.get(), &current)) {
+return Result<void>{{service_error(
+"Query P2UNLOCK service while stopping", GetLastError())}};
+}
+if (current.dwCurrentState == SERVICE_STOPPED) {
+return Result<void>{};
+}
+if (GetTickCount64() >= deadline) {
 return Result<void>{{service_error(
 "Wait for P2UNLOCK service stop", ERROR_SERVICE_REQUEST_TIMEOUT)}};
 }
-return Result<void>{};
+Sleep(100);
+}
 }
 }

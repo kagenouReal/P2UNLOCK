@@ -254,11 +254,31 @@ schedule_watchdog_retry();
 if (!applied.has_value()) {
 return service_error("apply width", applied.error());
 }
-return std::string("OK width=") + value +
+const auto driver = profile.has_value()
+? driver_for_profile(profile.get())
+: default_driver_path();
+const auto request = declaration_request_for_driver(driver);
+if (!request.has_value()) {
+return std::string("OK requested_width=") + value +
 " profile=" + (profile.has_value()
 ? p104_profile_name(profile.get().profile)
 : "none") +
-" declared=" + declared_width_text();
+" declared=unknown negotiated=unknown";
+}
+const auto observed = inspect_p104_declaration(request.get());
+if (!observed.has_value()) {
+return std::string("OK requested_width=") + value +
+" profile=" + (profile.has_value()
+? p104_profile_name(profile.get().profile)
+: "none") +
+" declared=unknown negotiated=unknown";
+}
+return std::string("OK requested_width=") + value +
+" profile=" + (profile.has_value()
+? p104_profile_name(profile.get().profile)
+: "none") +
+" declared=" + std::to_string(observed.get().declared_width) +
+" negotiated=" + std::to_string(observed.get().negotiated_width);
 }
 if (verb == "GEN") {
 std::string value;
