@@ -71,19 +71,20 @@ return stream.str();
 }
 void print_help() {
 std::wcout
-<< L"P2UNLOCK - P104-100/P104-101 unlock tool\n\n"
+<< L"P2UNLOCK - NVIDIA P104 PCIe utility\n\n"
+<< L"Usage: P2UNLOCK.exe <command> [value]\n\n"
 << L"Commands:\n"
-<< L"  scan          inspect the GPU and PCIe link (read-only)\n"
-<< L"  install       copy to Program Files and start service\n"
-<< L"  width 8|16    unlock lanes\n"
-<< L"  gen 1|2       unlock link speed\n"
-<< L"  status        show profile and link\n"
-<< L"  bw            check real bandwidth\n"
-<< L"  uninstall     remove service and files\n\n"
+<< L"  scan          inspect the GPU and PCIe link (no PCIe writes)\n"
+<< L"  install       install to Program Files and start the service\n"
+<< L"  width 8|16    set the requested PCIe link width\n"
+<< L"  gen 1|2       set the PCIe link generation\n"
+<< L"  status        show the saved profile and link state\n"
+<< L"  bw            measure CUDA transfer bandwidth\n"
+<< L"  uninstall     remove the service and installed files\n\n"
 << L"Notes:\n"
-<< L"  Run as Administrator with Secure Boot off.\n"
-<< L"  Example: install -> width 8 -> gen 2 -> status -> bw\n"
-<< L"  Restart after uninstall to return to stock.\n";
+<< L"  Run from an Administrator terminal with Secure Boot disabled.\n"
+<< L"  Gen2 requires NVIDIA 582.99 DCH with Qi Fix 0.2.\n"
+<< L"  Restart Windows after uninstalling to return to stock.\n";
 }
 void print_link_inspection(
 const wchar_t* label,
