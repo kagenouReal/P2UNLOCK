@@ -22,7 +22,7 @@ Download `P2UNLOCK-windows-x64-v0.2.0.zip` from the [Releases](https://github.co
 
 1. Remove the previous NVIDIA driver with DDU in Safe Mode, then restart.
 2. Download the [NVIDIA 582.99 DCH driver](https://us.download.nvidia.com/Windows/Quadro_Certified/582.99/582.99-quadro-rtx-desktop-notebook-win10-win11-64bit-international-dch-whql.exe) and extract it with 7-Zip.
-3. Extract [Qi Fix 0.2](https://github.com/kagenouReal/P2UNLOCK/releases/latest/download/582.99-qi-p104-gen2-minimal.zip) into the same folder and replace the existing files.
+3. Download `582.99-qi-p104-gen2-minimal.zip` (Qi Fix 0.2) from the release assets and extract it into the same folder, replacing the existing files. If the patch is not listed in the release assets, do not proceed with Gen2.
 4. Run `setup.exe` and restart Windows.
 5. Device Manager should show the P104 with **Qi Fix 0.2**, driver version **32.0.15.8299**.
 
