@@ -183,13 +183,18 @@ static_cast<void>(loaded.get()->close());
 if (!gpu.has_value()) {
 return "ERR " + gpu.error().message;
 }
-return std::string("OK gpu=10DE:1B87 upstream=") +
-std::to_string(target.get().upstream_vendor_id) + ":" +
-std::to_string(target.get().upstream_device_id) +
-" maxwidth=" + std::to_string(gpu.get().link.maximum_width.has_value()
+std::ostringstream output;
+output << "OK gpu=" << std::hex << std::uppercase << std::setfill('0')
+<< std::setw(4) << target.get().gpu_vendor_id << ":"
+<< std::setw(4) << target.get().gpu_device_id
+<< " upstream=" << std::setw(4) << target.get().upstream_vendor_id << ":"
+<< std::setw(4) << target.get().upstream_device_id
+<< std::dec
+<< " maxwidth=" << (gpu.get().link.maximum_width.has_value()
 ? gpu.get().link.maximum_width->lanes
-: 0) +
-" negotiated=" + std::to_string(gpu.get().link.negotiated_width.lanes);
+: 0)
+<< " negotiated=" << gpu.get().link.negotiated_width.lanes;
+return output.str();
 }
 if (verb == "STATUS") {
 const auto profile = load_p104_service_profile();
