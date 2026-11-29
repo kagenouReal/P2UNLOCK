@@ -34,12 +34,12 @@ Changing width does not enable Gen2. Changing generation does not add PCIe lanes
 Extract the ZIP, open an Administrator terminal in the extracted folder, then run:
 
 ```powershell
-.\\P2UNLOCK.exe scan
-.\\P2UNLOCK.exe install
-.\\P2UNLOCK.exe width 16
-.\\P2UNLOCK.exe gen 2
-.\\P2UNLOCK.exe status
-.\\P2UNLOCK.exe bw
+.\P2UNLOCK.exe scan
+.\P2UNLOCK.exe install
+.\P2UNLOCK.exe width 16
+.\P2UNLOCK.exe gen 2
+.\P2UNLOCK.exe status
+.\P2UNLOCK.exe bw
 ```
 
 For x16 at Gen1, run `width 16` and **skip** `gen 2`. Use `width 8` instead if your card, capacitors, or upstream slot only support x8.
