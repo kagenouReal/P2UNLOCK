@@ -177,11 +177,6 @@ return 0;
 return run_direct_status();
 }
 int run_bandwidth() {
-std::string response;
-if (pseries::platform::send_service_command("BW", response).has_value()) {
-std::cout << response << '\n';
-return 0;
-}
 const auto bandwidth = pseries::platform::measure_cuda_bandwidth();
 if (!bandwidth.has_value()) {
 std::cerr << "Bandwidth check failed: " << bandwidth.error().message << '\n';
