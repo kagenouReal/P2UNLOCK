@@ -73,6 +73,7 @@ void print_help() {
 std::wcout
 << L"P2UNLOCK - P104-100/P104-101 unlock tool\n\n"
 << L"Commands:\n"
+<< L"  scan          inspect the GPU and PCIe link (read-only)\n"
 << L"  install       copy to Program Files and start service\n"
 << L"  width 8|16    unlock lanes\n"
 << L"  gen 1|2       unlock link speed\n"
