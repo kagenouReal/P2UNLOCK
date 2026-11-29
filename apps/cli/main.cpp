@@ -216,9 +216,9 @@ if (!applied.has_value()) {
 std::cerr << "Width change failed: " << applied.error().message << '\n';
 return 1;
 }
-std::wcout << L"Width set to x" << lanes
-<< L"; profile saved with cosmetic x16 declaration.\n";
-return 0;
+std::cout << "Width requested x" << lanes
+<< "; post-apply link status:\n";
+return run_direct_status();
 }
 int run_gen(const std::string& value) {
 pseries::LinkGeneration generation{};
@@ -258,7 +258,7 @@ int run_install() {
 const auto stopped = pseries::platform::stop_p2unlock_service();
 if (!stopped.has_value()) {
 std::cerr << "Install failed: could not stop the existing service: "
-<< stopped.error().message << '\\n';
+<< stopped.error().message << '\n';
 return 1;
 }
 wchar_t path[MAX_PATH]{};
@@ -295,7 +295,7 @@ int run_uninstall() {
 const auto stopped = pseries::platform::stop_p2unlock_service();
 if (!stopped.has_value()) {
 std::cerr << "Uninstall failed: could not stop the service: "
-<< stopped.error().message << '\\n';
+<< stopped.error().message << '\n';
 return 1;
 }
 const auto removed = pseries::platform::uninstall_p2unlock_service();
