@@ -336,7 +336,7 @@ const auto manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MA
 if (manager == nullptr) {
 return Result<std::unique_ptr<SeavoBackend>>{{win32_error("Open Service Control Manager", GetLastError())}};
 }
-const auto service_name = L"PSeriesNativeSeavo_" +
+const auto service_name = L"P2UNLOCKSeavo_" +
 std::to_wstring(GetCurrentProcessId()) + L"_" +
 std::to_wstring(service_instance.fetch_add(1));
 const auto service_image_path = L"\\??\\" + resolved_driver_path;
