@@ -2,7 +2,7 @@
 
 **P2UNLOCK** is a Windows x64 utility for NVIDIA P104-100 and P104-101 mining GPUs. It can request PCIe link widths of x8 or x16, enable PCIe Gen2, inspect the negotiated link, and run a CUDA bandwidth test.
 
-**Status: Beta.** Results depend on the GPU, motherboard, PCIe slot, upstream bridge, firmware, and NVIDIA driver in use.
+**Status: Beta.** Results depend on the GPU, the card's PCB layout, populated components, motherboard, PCIe slot, upstream bridge, firmware, and NVIDIA driver in use.
 
 ## Features
 
@@ -15,15 +15,32 @@
 
 Driver compatibility and the recommended Gen2 setup are documented in the [latest release notes](https://github.com/kagenouReal/P2UNLOCK/releases/latest).
 
-## Supported hardware and requirements
+## Supported hardware and system requirements
 
 - NVIDIA **P104-100** (`10DE:1B87`) or **P104-101** (`10DE:1BC7`).
 - Windows 10 or Windows 11, 64-bit.
 - Administrator privileges.
-- Secure Boot disabled.
+- Secure Boot disabled for the documented setup.
 - An iGPU or another GPU for display output is recommended because many P104 mining cards do not provide normal display output.
 
-The requested PCIe width is not guaranteed. The final negotiated width is limited by the GPU, card wiring, motherboard slot, CPU/root port, and upstream bridge. For example, a system whose upstream path is limited to x8 cannot negotiate x16 just because x16 is requested.
+## PCIe width and physical card requirements
+
+The `width 8` and `width 16` commands request a PCIe link width. They do **not** create physical PCIe lanes or add missing components to the graphics card.
+
+Many P104 mining cards are encountered operating at **PCIe x4**. On a card whose PCB is populated only for x4, enabling the additional lanes requires the corresponding PCB routing and AC-coupling capacitors to be present and functional. The additional-lane requirements from an x4 starting point are:
+
+| Requested width | Additional lanes over x4 | AC-coupling capacitors for those lanes |
+| --- | ---: | ---: |
+| **x8** | 4 | 8 |
+| **x16** | 12 | 24 |
+
+Each additional PCIe lane uses two AC-coupling capacitors. The v0.2 hardware notes list **0402, 220 nF, X7R, 16 V** as the commonly used component specification for these positions. Exact board requirements can vary by card model and PCB revision.
+
+Some ASUS and Inno3D board variants may already have the required capacitors populated from the factory. Do not assume this from the brand name alone: the exact card model and PCB revision matter. **Do not add components to positions that are already populated.** P2UNLOCK does not inspect the PCB, detect capacitor population, or verify any physical card modification. This README is not a board-rework or soldering guide; have any required PCB inspection or repair handled by a qualified technician.
+
+The motherboard side must also provide enough electrically connected lanes. A physical x16 slot is not necessarily wired for x16 operation. The final negotiated width is limited by the complete PCIe path, including the card, slot wiring, CPU/root port, and upstream bridge. For example, an upstream path limited to x8 cannot negotiate x16 even when `width 16` is requested.
+
+Use `status` after applying a width request and check the negotiated width reported for **both the GPU and its upstream bridge**. A requested width is not proof that the link trained at that width.
 
 ## Download
 
@@ -65,7 +82,7 @@ You can also run commands directly from an Administrator terminal.
 .\P2UNLOCK.exe uninstall
 ```
 
-`width` and `gen` control independent settings. A width request does not select the link generation, and enabling Gen2 does not force x8 or x16. Use `status` to check the actual negotiated link on both the GPU and its upstream bridge.
+`width` and `gen` control independent settings. A width request does not select the link generation, and enabling Gen2 does not force x8 or x16. Width can be requested independently of Gen2. Use `status` to check the actual negotiated link on both the GPU and its upstream bridge.
 
 The `bw` command requires a working NVIDIA driver and CUDA-capable GPU environment. It is a measurement tool, not a stability test.
 
