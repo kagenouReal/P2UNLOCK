@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc-x64:
+    name: Windows MSVC x64 (P2UNLOCK.exe)
+    # Preset targets "Visual Studio 17 2022"; windows-latest now ships VS 2026.
+    runs-on: windows-2022
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Configure (CMake preset)
+        run: cmake --preset windows-msvc-x64
+
+      - name: Build Release
+        run: cmake --build --preset windows-msvc-x64 --config Release --parallel
+
+      - name: Smoke test (help and argument validation; no hardware access)
+        shell: pwsh
+        run: |
+          $exe = ".\build\windows-msvc-x64\Release\P2UNLOCK.exe"
+          & $exe help
+          if ($LASTEXITCODE -ne 0) { throw "help smoke test failed: $LASTEXITCODE" }
+          & $exe __invalid_command_for_smoke_test__
+          if ($LASTEXITCODE -ne 2) { throw "invalid-argument smoke test expected exit code 2; got $LASTEXITCODE" }
+
+      - name: Stage release bundle
+        shell: pwsh
+        run: |
+          $stage = "release/windows-x64"
+          New-Item -ItemType Directory -Force -Path "$stage/drivers" | Out-Null
+          Copy-Item "build/windows-msvc-x64/Release/P2UNLOCK.exe" "$stage/P2UNLOCK.exe"
+          Copy-Item "build/windows-msvc-x64/Release/drivers/SvIoCtrlx64.sys" "$stage/drivers/SvIoCtrlx64.sys"
+          Compress-Archive -Path "$stage/*" -DestinationPath "P2UNLOCK-windows-x64.zip" -Force
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: P2UNLOCK-windows-x64
+          path: |
+            release/windows-x64/P2UNLOCK.exe
+            release/windows-x64/drivers/SvIoCtrlx64.sys
+            P2UNLOCK-windows-x64.zip
+          if-no-files-found: error
+
+  linux-core:
+    name: Linux portable core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Configure (CMake preset)
+        run: cmake --preset linux-core
+
+      - name: Build
+        run: cmake --build --preset linux-core --parallel
