@@ -24,7 +24,7 @@ if(WIN32)
     endif()
 
     add_executable(P2UNLOCK src/main.cpp src/p2unlock.cpp ${P2UNLOCK_SOURCE_MODULES})
-    target_compile_definitions(P2UNLOCK PRIVATE UNICODE _UNICODE)
+    target_compile_definitions(P2UNLOCK PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(P2UNLOCK PRIVATE bcrypt advapi32 setupapi cfgmgr32)
     set(p2_target P2UNLOCK)
 

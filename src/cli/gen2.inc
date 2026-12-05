@@ -289,6 +289,12 @@ std::optional<std::uint64_t> last_recovery_sample_ms_;
 }
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 namespace pseries::platform {
