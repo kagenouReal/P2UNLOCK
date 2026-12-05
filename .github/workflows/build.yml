@@ -29,9 +29,13 @@ jobs:
         run: |
           $exe = ".\build\windows-msvc-x64\Release\P2UNLOCK.exe"
           & $exe help
-          if ($LASTEXITCODE -ne 0) { throw "help smoke test failed: $LASTEXITCODE" }
+          $helpCode = $LASTEXITCODE
+          if ($helpCode -ne 0) { throw "help smoke test failed: $helpCode" }
           & $exe __invalid_command_for_smoke_test__
-          if ($LASTEXITCODE -ne 2) { throw "invalid-argument smoke test expected exit code 2; got $LASTEXITCODE" }
+          $badCode = $LASTEXITCODE
+          if ($badCode -ne 2) { throw "invalid-argument smoke test expected exit code 2; got $badCode" }
+          Write-Host "Smoke tests passed."
+          exit 0
 
       - name: Stage release bundle
         shell: pwsh
