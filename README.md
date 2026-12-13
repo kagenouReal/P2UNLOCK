@@ -27,14 +27,18 @@ Driver compatibility and version-specific Gen2 behavior are documented in the [r
 
 The `width 8` and `width 16` commands request a negotiated PCIe link width. They do not create physical lanes or add missing components to the card.
 
-Many P104 mining cards are configured for PCIe x4. To reach a wider physical link, the card must have the required PCB routing and AC-coupling components for those additional lanes. From an x4 starting point, the additional-lane requirements are:
+Many P104 mining cards are configured for PCIe x4. To reach a wider physical link, the card must have the required PCB routing and AC-coupling components for those additional lanes.
+
+From an x4 starting point, the additional-lane requirements are:
 
 | Requested width | Additional lanes over x4 | AC-coupling capacitors for those lanes |
 | --- | ---: | ---: |
 | **x8** | 4 | 8 |
 | **x16** | 12 | 24 |
 
-Each PCIe lane uses a pair of AC-coupling capacitors. These counts describe the additional lanes from an x4 starting point; the exact component layout and populated positions vary by card model and PCB revision. Some ASUS and Inno3D variants may already have components populated from the factory, but the brand name alone does not confirm this. Have the exact PCB inspected by a qualified technician before any board-level work. P2UNLOCK does not inspect the PCB or verify component population.
+Each PCIe lane uses a pair of AC-coupling capacitors. The commonly referenced capacitor specification is **0402, 220 nF, 16 V**.
+
+These counts describe the additional lanes from an x4 starting point; the exact component layout and populated positions vary by card model and PCB revision. Some ASUS and Inno3D variants may already have components populated from the factory, but the brand name alone does not confirm this. Have the exact PCB inspected by a qualified technician before any board-level work. P2UNLOCK does not inspect the PCB or verify component population.
 
 The motherboard path must also support the requested width. A physical x16 slot is not necessarily wired for x16; the negotiated link is limited by the card, slot wiring, CPU/root port, and upstream bridge. For example, an upstream path whose maximum is x8 cannot negotiate x16.
 
@@ -82,8 +86,6 @@ Run the commands from an Administrator terminal:
 ```
 
 `width` and `gen` control independent settings: changing the width does not select the link generation, and enabling Gen2 does not force x8 or x16. Gen1 is the stock link-speed state; the CLI exposes `gen 2` to request Gen2.
-
-`status` performs a read-only PCIe scan. It reports the saved profile and the GPU/upstream link state; it does not apply a new width or speed setting. The `bw` command requires a working NVIDIA driver and CUDA-capable GPU environment. It measures transfer bandwidth and is not a stability test.
 
 ## Windows service
 
