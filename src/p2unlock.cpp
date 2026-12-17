@@ -7559,6 +7559,8 @@ bool method1_passed{};
 std::string event;
 detail::Gen2MonitorSample sample{};
 };
+std::mutex g_p104_monitor_status_mutex;
+std::optional<P104MonitorStatus> g_p104_monitor_status;
 std::uint64_t p104_process_started_token(HANDLE process) {
 FILETIME created{};
 FILETIME exited{};
@@ -7578,102 +7580,19 @@ const auto now = GetTickCount64();
 return now >= status.updated_ms &&
 now - status.updated_ms <= 5000;
 }
-std::wstring p104_monitor_status_path() {
-wchar_t expanded[MAX_PATH]{};
-const auto length = ExpandEnvironmentStringsW(
-L"%ProgramData%\\P2UNLOCK\\method2.status", expanded, MAX_PATH);
-if (length == 0 || length > MAX_PATH) {
-return L"C:\\ProgramData\\P2UNLOCK\\method2.status";
-}
-return std::wstring(expanded, length - 1);
-}
 Result<void> save_p104_monitor_status(const P104MonitorStatus& status) {
-const auto path = p104_monitor_status_path();
-const auto directory = store_ensure_parent_directory(path);
-if (!directory.has_value()) {
-return directory;
-}
-std::ostringstream text;
-text << "P2UNLOCK_METHOD2_V3 " << status.process_id << ' '
-<< status.process_started_token << ' ' << status.updated_ms << ' '
-<< (status.method1_passed ? 1 : 0) << ' ' << status.event << ' '
-<< static_cast<unsigned>(status.sample.gpu_speed) << ' '
-<< static_cast<unsigned>(status.sample.upstream_speed) << ' '
-<< static_cast<unsigned>(status.sample.gpu_width) << ' '
-<< static_cast<unsigned>(status.sample.upstream_width) << ' '
-<< (status.sample.gpu_training ? 1 : 0) << ' '
-<< (status.sample.upstream_training ? 1 : 0) << '\n';
-return write_profile_atomically(path, text.str());
+std::lock_guard<std::mutex> lock(g_p104_monitor_status_mutex);
+g_p104_monitor_status = status;
+return Result<void>{};
 }
 Result<P104MonitorStatus> load_p104_monitor_status() {
-const auto path = p104_monitor_status_path();
-const auto file = CreateFileW(
-path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
-FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-if (file == INVALID_HANDLE_VALUE) {
-return Result<P104MonitorStatus>{{win32_error(
-"Open Method 2 status", GetLastError())}};
-}
-const DWORD size = GetFileSize(file, nullptr);
-if (size == INVALID_FILE_SIZE || size > 512) {
-CloseHandle(file);
+std::lock_guard<std::mutex> lock(g_p104_monitor_status_mutex);
+if (!g_p104_monitor_status.has_value()) {
 return Result<P104MonitorStatus>{{Error{
 ErrorCode::invalid_configuration,
-"Method 2 status file has an invalid size"}}};
+"Method 2 status is not available in memory"}}};
 }
-std::string text(size, '\0');
-DWORD bytes_read = 0;
-const bool read_ok = size == 0 ||
-ReadFile(file, text.data(), size, &bytes_read, nullptr) != FALSE;
-const DWORD read_error = read_ok ? ERROR_SUCCESS : GetLastError();
-CloseHandle(file);
-if (!read_ok) {
-return Result<P104MonitorStatus>{{win32_error(
-"Read Method 2 status", read_error)}};
-}
-text.resize(bytes_read);
-std::istringstream input(text);
-std::string version;
-P104MonitorStatus status{};
-unsigned method1 = 0;
-unsigned gpu_speed = 0;
-unsigned upstream_speed = 0;
-unsigned gpu_width = 0;
-unsigned upstream_width = 0;
-unsigned gpu_training = 0;
-unsigned upstream_training = 0;
-if (!(input >> version >> status.process_id >> status.process_started_token >>
-status.updated_ms >> method1 >> status.event >>
-gpu_speed >> upstream_speed >> gpu_width >> upstream_width >>
-gpu_training >> upstream_training) ||
-version != "P2UNLOCK_METHOD2_V3" || method1 > 1 ||
-status.process_id == 0 || status.process_started_token == 0 ||
-gpu_speed > 15 || upstream_speed > 15 ||
-gpu_width > 63 || upstream_width > 63 ||
-gpu_training > 1 || upstream_training > 1 ||
-(status.event != "monitoring" && status.event != "awaiting_gen2" &&
-status.event != "reapplying" && status.event != "recovery_success" &&
-status.event != "recovery_failed")) {
-return Result<P104MonitorStatus>{{Error{
-ErrorCode::invalid_configuration,
-"Method 2 status file is malformed"}}};
-}
-std::string extra;
-if (input >> extra) {
-return Result<P104MonitorStatus>{{Error{
-ErrorCode::invalid_configuration,
-"Method 2 status file contains trailing data"}}};
-}
-status.method1_passed = method1 != 0;
-status.sample = detail::Gen2MonitorSample{
-gpu_speed != 0 && upstream_speed != 0,
-static_cast<std::uint8_t>(gpu_speed),
-static_cast<std::uint8_t>(upstream_speed),
-static_cast<std::uint8_t>(gpu_width),
-static_cast<std::uint8_t>(upstream_width),
-gpu_training != 0,
-upstream_training != 0};
-return Result<P104MonitorStatus>{std::move(status)};
+return Result<P104MonitorStatus>{*g_p104_monitor_status};
 }
 Result<P104MonitorStatus> active_method2_worker_status(
 bool require_fresh_sample = true) {
@@ -10066,6 +9985,10 @@ request.allocations = target.get().allocations;
 request.method1_passed = method1_passed;
 request.resume_monitor_only = resume_monitor_only;
 request.monitor_status = make_p104_monitor_status_callback(method1_passed);
+{
+std::lock_guard<std::mutex> status_lock(g_p104_monitor_status_mutex);
+g_p104_monitor_status.reset();
+}
 request.progress = [](const char* step) {
 const std::string_view progress(step);
 if (progress == "method2-gen2-ready") {
