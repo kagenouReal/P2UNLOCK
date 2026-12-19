@@ -724,7 +724,7 @@ return 1;
 }
 CloseHandle(output_write);
 CloseHandle(process.hThread);
-HANDLE waits[] = {ready_event, process.hProcess};
+HANDLE waits[] = {process.hProcess, ready_event};
 const auto startup_started = GetTickCount64();
 DWORD wait = WAIT_TIMEOUT;
 while (!pseries::platform::detail::method2_worker_startup_timed_out(
@@ -736,13 +736,13 @@ if (wait != WAIT_TIMEOUT) {
 break;
 }
 }
-if (wait == WAIT_OBJECT_0) {
+if (wait == WAIT_OBJECT_0 + 1) {
 CloseHandle(output_read);
 if (verify_gen2) {
-HANDLE waits_for_gen2[] = {gen2_ready_event, process.hProcess};
+HANDLE waits_for_gen2[] = {process.hProcess, gen2_ready_event};
 const DWORD gen2_wait = WaitForMultipleObjects(
 2, waits_for_gen2, FALSE, kMethod2Gen2VerificationTimeoutMs);
-if (gen2_wait == WAIT_OBJECT_0) {
+if (gen2_wait == WAIT_OBJECT_0 + 1) {
 g_method2_gen2_confirmed = true;
 g_action_verification_pending = false;
 CloseHandle(process.hProcess);
@@ -750,7 +750,7 @@ CloseHandle(ready_event);
 CloseHandle(gen2_ready_event);
 return 0;
 }
-if (gen2_wait == WAIT_OBJECT_0 + 1) {
+if (gen2_wait == WAIT_OBJECT_0) {
 DWORD exit_code = 1;
 GetExitCodeProcess(process.hProcess, &exit_code);
 CloseHandle(process.hProcess);
@@ -779,7 +779,7 @@ CloseHandle(ready_event);
 CloseHandle(gen2_ready_event);
 return 0;
 }
-if (wait == WAIT_OBJECT_0 + 1) {
+if (wait == WAIT_OBJECT_0) {
 DWORD exit_code = 1;
 GetExitCodeProcess(process.hProcess, &exit_code);
 char error_output[512];

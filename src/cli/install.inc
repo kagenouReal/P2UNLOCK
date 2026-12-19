@@ -136,9 +136,12 @@ if (!files_removed.has_value()) {
 std::cerr << "Warning: could not remove the installed files: "
 << files_removed.error().message << '\n';
 }
-if (!profile_cleared.has_value() && !files_removed.has_value()) {
+if (!profile_cleared.has_value()) {
 std::cerr << "Warning: could not clear the saved profile: "
 << profile_cleared.error().message << '\n';
+}
+if (!files_removed.has_value() || !profile_cleared.has_value()) {
+return 1;
 }
 std::cout << p2unlock::cli::action_result_message(
 p2unlock::cli::ActionKind::uninstall,

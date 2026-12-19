@@ -15,13 +15,13 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -462,7 +462,7 @@ std::optional<std::uint16_t> parse_hex_at(
 std::string_view text,
 std::size_t first_digit,
 bool& malformed) noexcept {
-if (first_digit + 4 > text.size()) {
+if (first_digit > text.size() || text.size() - first_digit < 4) {
 malformed = true;
 return std::nullopt;
 }
@@ -535,7 +535,8 @@ if (const auto subsystem = find_ascii_case_insensitive(text, "SUBSYS_")) {
 const auto first_digit = *subsystem + std::string_view("SUBSYS_").size();
 if (*subsystem == 0 ||
 (text[*subsystem - 1] != '\\' && text[*subsystem - 1] != '&') ||
-first_digit + 8 > text.size() ||
+first_digit > text.size() ||
+text.size() - first_digit < 8 ||
 !is_field_delimiter(text, first_digit + 8)) {
 return Result<HardwareIdentity>{{Error{
 ErrorCode::invalid_argument,
@@ -2825,8 +2826,8 @@ const std::wstring& driver_path);
 std::string_view command,
 std::string& response);
 [[nodiscard]] Result<void> serve_service_commands(
-const std::atomic_bool& stop,
-const std::function<std::string(std::string)>& handler);
+    HANDLE stop_event,
+    const std::function<std::string(std::string)>& handler);
 [[nodiscard]] Result<void> apply_p104_service_profile(
 const P104ServiceProfile& profile);
 [[nodiscard]] Result<P104Profile> detect_current_p104_profile();
@@ -2946,7 +2947,11 @@ bool buffer_allocated = false;
 bool peer_buffer_allocated = false;
 bool original_allocated = false;
 bool readback_allocated = false;
-auto finish = [&](Result<CudaBandwidth> result) {
+bool cleanup_complete = false;
+const auto cleanup_resources = [&](void*) noexcept {
+if (cleanup_complete) {
+return;
+}
 if (peer_buffer_allocated) {
 static_cast<void>(cuMemFree(device_buffer_peer));
 }
@@ -2963,6 +2968,12 @@ if (context_created) {
 static_cast<void>(cuCtxDestroy(context));
 }
 static_cast<void>(FreeLibrary(library));
+cleanup_complete = true;
+};
+std::unique_ptr<void, decltype(cleanup_resources)> cleanup_guard(
+static_cast<void*>(&context), cleanup_resources);
+const auto finish = [&](Result<CudaBandwidth> result) {
+cleanup_resources(nullptr);
 return result;
 };
 CUdevice device = 0;
@@ -3461,6 +3472,11 @@ handle_ = handle;
 [[nodiscard]] HANDLE get() const noexcept {
 return handle_;
 }
+[[nodiscard]] HANDLE release() noexcept {
+const auto handle = handle_;
+handle_ = INVALID_HANDLE_VALUE;
+return handle;
+}
 private:
 HANDLE handle_{INVALID_HANDLE_VALUE};
 };
@@ -3469,6 +3485,28 @@ return Error{
 ErrorCode::service_error,
 std::string(operation) + " failed with Win32 error " + std::to_string(error)};
 }
+class ScopedServiceHandle final {
+public:
+explicit ScopedServiceHandle(SC_HANDLE value = nullptr) noexcept : value_(value) {
+}
+ScopedServiceHandle(const ScopedServiceHandle&) = delete;
+ScopedServiceHandle& operator=(const ScopedServiceHandle&) = delete;
+~ScopedServiceHandle() {
+if (value_ != nullptr) {
+CloseServiceHandle(value_);
+}
+}
+[[nodiscard]] SC_HANDLE get() const noexcept {
+return value_;
+}
+[[nodiscard]] SC_HANDLE release() noexcept {
+const auto value = value_;
+value_ = nullptr;
+return value;
+}
+private:
+SC_HANDLE value_{};
+};
 class P104HardwareWriteGuard final {
 public:
 explicit P104HardwareWriteGuard(
@@ -3606,6 +3644,44 @@ return {};
 result.resize(length);
 return result;
 }
+class ScopedBcryptAlgorithm final {
+public:
+ScopedBcryptAlgorithm() = default;
+ScopedBcryptAlgorithm(const ScopedBcryptAlgorithm&) = delete;
+ScopedBcryptAlgorithm& operator=(const ScopedBcryptAlgorithm&) = delete;
+~ScopedBcryptAlgorithm() {
+if (value_ != nullptr) {
+BCryptCloseAlgorithmProvider(value_, 0);
+}
+}
+BCRYPT_ALG_HANDLE* put() noexcept {
+return &value_;
+}
+BCRYPT_ALG_HANDLE get() const noexcept {
+return value_;
+}
+private:
+BCRYPT_ALG_HANDLE value_{};
+};
+class ScopedBcryptHash final {
+public:
+ScopedBcryptHash() = default;
+ScopedBcryptHash(const ScopedBcryptHash&) = delete;
+ScopedBcryptHash& operator=(const ScopedBcryptHash&) = delete;
+~ScopedBcryptHash() {
+if (value_ != nullptr) {
+BCryptDestroyHash(value_);
+}
+}
+BCRYPT_HASH_HANDLE* put() noexcept {
+return &value_;
+}
+BCRYPT_HASH_HANDLE get() const noexcept {
+return value_;
+}
+private:
+BCRYPT_HASH_HANDLE value_{};
+};
 Result<void> verify_driver_hash(const std::wstring& path, ScopedFileHandle& file) {
 file.reset(CreateFileW(
 path.c_str(),
@@ -3618,21 +3694,22 @@ nullptr));
 if (file.get() == INVALID_HANDLE_VALUE) {
 return Result<void>{{win32_error("Open Seavo driver file", GetLastError())}};
 }
-BCRYPT_ALG_HANDLE algorithm = nullptr;
-BCRYPT_HASH_HANDLE hash = nullptr;
+ScopedBcryptAlgorithm algorithm;
 std::vector<UCHAR> hash_object;
+ScopedBcryptHash hash;
 std::array<UCHAR, 32> digest{};
 Error failure{};
 DWORD object_length = 0;
 DWORD digest_length = 0;
 DWORD property_bytes = 0;
-auto status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+auto status = BCryptOpenAlgorithmProvider(
+algorithm.put(), BCRYPT_SHA256_ALGORITHM, nullptr, 0);
 if (status < 0) {
 failure = ntstatus_error("Open SHA-256 provider", status);
 }
 if (failure.code == ErrorCode::none) {
 status = BCryptGetProperty(
-algorithm,
+algorithm.get(),
 BCRYPT_OBJECT_LENGTH,
 reinterpret_cast<PUCHAR>(&object_length),
 sizeof(object_length),
@@ -3644,7 +3721,7 @@ failure = ntstatus_error("Read SHA-256 object size", status);
 }
 if (failure.code == ErrorCode::none) {
 status = BCryptGetProperty(
-algorithm,
+algorithm.get(),
 BCRYPT_HASH_LENGTH,
 reinterpret_cast<PUCHAR>(&digest_length),
 sizeof(digest_length),
@@ -3659,8 +3736,8 @@ failure = status < 0
 if (failure.code == ErrorCode::none) {
 hash_object.resize(object_length);
 status = BCryptCreateHash(
-algorithm,
-&hash,
+algorithm.get(),
+hash.put(),
 hash_object.data(),
 object_length,
 nullptr,
@@ -3681,7 +3758,7 @@ break;
 if (bytes_read == 0) {
 break;
 }
-status = BCryptHashData(hash, buffer.data(), bytes_read, 0);
+status = BCryptHashData(hash.get(), buffer.data(), bytes_read, 0);
 if (status < 0) {
 failure = ntstatus_error("Hash Seavo driver file", status);
 break;
@@ -3689,16 +3766,10 @@ break;
 }
 }
 if (failure.code == ErrorCode::none) {
-status = BCryptFinishHash(hash, digest.data(), digest_length, 0);
+status = BCryptFinishHash(hash.get(), digest.data(), digest_length, 0);
 if (status < 0) {
 failure = ntstatus_error("Finish Seavo driver hash", status);
 }
-}
-if (hash != nullptr) {
-BCryptDestroyHash(hash);
-}
-if (algorithm != nullptr) {
-BCryptCloseAlgorithmProvider(algorithm, 0);
 }
 if (failure.code != ErrorCode::none) {
 return Result<void>{{failure}};
@@ -3775,6 +3846,154 @@ append_cleanup_error(errors, "Delete Seavo service", GetLastError());
 }
 return errors;
 }
+constexpr DWORD kMaximumServiceEnumerationBytes = 4u * 1024u * 1024u;
+constexpr DWORD kMaximumServiceConfigBytes = 64u * 1024u;
+bool seavo_service_owner_pid(std::wstring_view name, DWORD& process_id) {
+constexpr std::wstring_view prefix = L"P2UNLOCKSeavo_";
+if (name.size() <= prefix.size() ||
+name.substr(0, prefix.size()) != prefix) {
+return false;
+}
+std::size_t position = prefix.size();
+std::uint64_t value = 0;
+std::size_t digits = 0;
+while (position < name.size() &&
+name[position] >= L'0' && name[position] <= L'9') {
+const auto digit = static_cast<std::uint64_t>(name[position] - L'0');
+const auto maximum = static_cast<std::uint64_t>(
+std::numeric_limits<DWORD>::max());
+if (value > maximum / 10u ||
+(value == maximum / 10u && digit > maximum % 10u)) {
+return false;
+}
+value = value * 10u + digit;
+++position;
+++digits;
+}
+if (digits == 0 || value == 0 ||
+position >= name.size() || name[position] != L'_') {
+return false;
+}
+++position;
+std::size_t instance_digits = 0;
+while (position < name.size() &&
+name[position] >= L'0' && name[position] <= L'9') {
+++position;
+++instance_digits;
+}
+if (instance_digits == 0 || position != name.size()) {
+return false;
+}
+process_id = static_cast<DWORD>(value);
+return true;
+}
+bool process_is_definitely_dead(DWORD process_id) {
+if (process_id == 0 || process_id == GetCurrentProcessId()) {
+return false;
+}
+const HANDLE process = OpenProcess(
+SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+if (process == nullptr) {
+return GetLastError() == ERROR_INVALID_PARAMETER;
+}
+const DWORD state = WaitForSingleObject(process, 0);
+CloseHandle(process);
+return state == WAIT_OBJECT_0;
+}
+bool seavo_service_image_matches(SC_HANDLE service) {
+DWORD needed = 0;
+if (QueryServiceConfigW(service, nullptr, 0, &needed) ||
+needed == 0 || needed > kMaximumServiceConfigBytes) {
+return false;
+}
+std::vector<std::uint8_t> buffer(needed);
+auto* config = reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(buffer.data());
+DWORD written = 0;
+if (!QueryServiceConfigW(service, config, needed, &written)) {
+return false;
+}
+std::wstring_view path = config->lpBinaryPathName != nullptr
+? std::wstring_view(config->lpBinaryPathName)
+: std::wstring_view{};
+if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') {
+path = path.substr(1, path.size() - 2);
+}
+const auto separator = path.find_last_of(L"\\/");
+const auto file_name = separator == std::wstring_view::npos
+? path
+: path.substr(separator + 1);
+return _wcsicmp(std::wstring(file_name).c_str(), L"SvIoCtrlx64.sys") == 0;
+}
+std::size_t reap_orphaned_seavo_services() {
+const ScopedServiceHandle manager(OpenSCManagerW(
+nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE));
+if (manager.get() == nullptr) {
+return 0;
+}
+std::size_t reaped = 0;
+DWORD resume = 0;
+DWORD buffer_size = 64u * 1024u;
+for (unsigned attempt = 0; attempt < 16; ++attempt) {
+if (buffer_size > kMaximumServiceEnumerationBytes) {
+break;
+}
+std::vector<std::uint8_t> buffer(buffer_size);
+DWORD needed = 0;
+DWORD returned = 0;
+const BOOL enumerated = EnumServicesStatusExW(
+manager.get(),
+SC_ENUM_PROCESS_INFO,
+SERVICE_KERNEL_DRIVER,
+SERVICE_STATE_ALL,
+buffer.data(),
+buffer_size,
+&needed,
+&returned,
+&resume,
+nullptr);
+const DWORD enumeration_error =
+enumerated != FALSE ? ERROR_SUCCESS : GetLastError();
+auto* services = reinterpret_cast<LPENUM_SERVICE_STATUS_PROCESSW>(
+buffer.data());
+for (DWORD index = 0; index < returned; ++index) {
+const auto& entry = services[index];
+DWORD process_id = 0;
+if (entry.lpServiceName == nullptr ||
+!seavo_service_owner_pid(entry.lpServiceName, process_id) ||
+!process_is_definitely_dead(process_id)) {
+continue;
+}
+ScopedServiceHandle service(OpenServiceW(
+manager.get(),
+entry.lpServiceName,
+SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS |
+SERVICE_QUERY_CONFIG));
+if (service.get() == nullptr) {
+continue;
+}
+if (!seavo_service_image_matches(service.get())) {
+continue;
+}
+static_cast<void>(stop_and_delete_service(service.get()));
+++reaped;
+}
+if (enumerated != FALSE) {
+break;
+}
+if (enumeration_error != ERROR_MORE_DATA) {
+break;
+}
+if (needed > buffer_size) {
+buffer_size = needed;
+} else {
+if (buffer_size > kMaximumServiceEnumerationBytes / 2u) {
+break;
+}
+buffer_size *= 2u;
+}
+}
+return reaped;
+}
 }
 SeavoBackend::SeavoBackend(HANDLE device, SC_HANDLE manager, SC_HANDLE service) noexcept
 : device_(device),
@@ -3800,8 +4019,10 @@ if (!hash_result.has_value()) {
 return Result<std::unique_ptr<SeavoBackend>>{{hash_result.error()}};
 }
 constexpr ULONGLONG existing_device_wait_ms = 2000;
-const auto existing_device_deadline =
+constexpr ULONGLONG orphaned_service_wait_ms = 10000;
+ULONGLONG existing_device_deadline =
 GetTickCount64() + existing_device_wait_ms;
+bool orphan_cleanup_attempted = false;
 for (;;) {
 const auto existing_device = CreateFileW(
 seavo_device_path,
@@ -3815,6 +4036,13 @@ if (existing_device != INVALID_HANDLE_VALUE) {
 if (!CloseHandle(existing_device)) {
 return Result<std::unique_ptr<SeavoBackend>>{{win32_error(
 "Close existing Seavo device", GetLastError())}};
+}
+if (!orphan_cleanup_attempted) {
+orphan_cleanup_attempted = true;
+if (reap_orphaned_seavo_services() != 0) {
+existing_device_deadline =
+GetTickCount64() + orphaned_service_wait_ms;
+}
 }
 if (GetTickCount64() >= existing_device_deadline) {
 return Result<std::unique_ptr<SeavoBackend>>{{Error{
@@ -3832,8 +4060,9 @@ return Result<std::unique_ptr<SeavoBackend>>{{win32_error(
 }
 break;
 }
-const auto manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
-if (manager == nullptr) {
+ScopedServiceHandle manager(OpenSCManagerW(
+nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE));
+if (manager.get() == nullptr) {
 return Result<std::unique_ptr<SeavoBackend>>{{win32_error("Open Service Control Manager", GetLastError())}};
 }
 const auto service_image_path = L"\\??\\" + resolved_driver_path;
@@ -3843,7 +4072,7 @@ const auto service_name = L"P2UNLOCKSeavo_" +
 std::to_wstring(GetCurrentProcessId()) + L"_" +
 std::to_wstring(service_instance.fetch_add(1));
 const auto service = CreateServiceW(
-manager,
+manager.get(),
 service_name.c_str(),
 service_name.c_str(),
 SERVICE_START | SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS,
@@ -3862,20 +4091,17 @@ return std::pair<SC_HANDLE, DWORD>{service, error};
 },
 ERROR_SERVICE_EXISTS,
 32);
-const auto service = creation.first;
-if (service == nullptr) {
-CloseServiceHandle(manager);
+ScopedServiceHandle service(creation.first);
+if (service.get() == nullptr) {
 return Result<std::unique_ptr<SeavoBackend>>{{
 win32_error("Create temporary Seavo service", creation.second)}};
 }
-if (!StartServiceW(service, 0, nullptr)) {
+if (!StartServiceW(service.get(), 0, nullptr)) {
 const auto error = GetLastError();
 std::string message = win32_error("Start Seavo driver service", error).message;
-if (!DeleteService(service)) {
+if (!DeleteService(service.get())) {
 append_cleanup_error(message, "Delete failed driver service", GetLastError());
 }
-CloseServiceHandle(service);
-CloseServiceHandle(manager);
 return Result<std::unique_ptr<SeavoBackend>>{{Error{ErrorCode::service_error, message}}};
 }
 SERVICE_STATUS_PROCESS status{};
@@ -3883,20 +4109,18 @@ DWORD status_bytes = 0;
 const auto deadline = GetTickCount64() + 15000;
 for (;;) {
 if (!QueryServiceStatusEx(
-service,
+service.get(),
 SC_STATUS_PROCESS_INFO,
 reinterpret_cast<LPBYTE>(&status),
 sizeof(status),
 &status_bytes)) {
 const auto error = GetLastError();
 std::string message = win32_error("Query Seavo service state", error).message;
-const auto cleanup = stop_and_delete_service(service);
+const auto cleanup = stop_and_delete_service(service.get());
 if (!cleanup.empty()) {
 message += "; cleanup: ";
 message += cleanup;
 }
-CloseServiceHandle(service);
-CloseServiceHandle(manager);
 return Result<std::unique_ptr<SeavoBackend>>{{Error{ErrorCode::service_error, message}}};
 }
 if (status.dwCurrentState == SERVICE_RUNNING) {
@@ -3905,39 +4129,37 @@ break;
 if (status.dwCurrentState != SERVICE_START_PENDING || GetTickCount64() >= deadline) {
 std::string message = "Seavo service failed to start (Win32 exit " +
 std::to_string(status.dwWin32ExitCode) + ")";
-const auto cleanup = stop_and_delete_service(service);
+const auto cleanup = stop_and_delete_service(service.get());
 if (!cleanup.empty()) {
 message += "; cleanup: ";
 message += cleanup;
 }
-CloseServiceHandle(service);
-CloseServiceHandle(manager);
 return Result<std::unique_ptr<SeavoBackend>>{{Error{ErrorCode::service_error, message}}};
 }
 Sleep(100);
 }
-const auto device = CreateFileW(
+ScopedFileHandle device;
+device.reset(CreateFileW(
 seavo_device_path,
 GENERIC_READ | GENERIC_WRITE,
 FILE_SHARE_READ | FILE_SHARE_WRITE,
 nullptr,
 OPEN_EXISTING,
 FILE_ATTRIBUTE_NORMAL,
-nullptr);
-if (device == INVALID_HANDLE_VALUE) {
+nullptr));
+if (device.get() == INVALID_HANDLE_VALUE) {
 const auto error = GetLastError();
-auto backend = std::unique_ptr<SeavoBackend>(
-new SeavoBackend(INVALID_HANDLE_VALUE, manager, service));
 std::string message = win32_error("Open Seavo device after driver start", error).message;
-const auto cleanup = backend->close();
-if (!cleanup.has_value()) {
+const auto cleanup = stop_and_delete_service(service.get());
+if (!cleanup.empty()) {
 message += "; cleanup: ";
-message += cleanup.error().message;
+message += cleanup;
 }
 return Result<std::unique_ptr<SeavoBackend>>{{Error{ErrorCode::service_error, message}}};
 }
 return Result<std::unique_ptr<SeavoBackend>>{
-std::unique_ptr<SeavoBackend>(new SeavoBackend(device, manager, service))};
+std::unique_ptr<SeavoBackend>(new SeavoBackend(
+device.release(), manager.release(), service.release()))};
 }
 Result<void> SeavoBackend::close() {
 std::string cleanup_errors;
@@ -4175,6 +4397,7 @@ return value_;
 private:
 HDEVINFO value_;
 };
+constexpr DWORD kMaximumPciInstanceIdChars = 4096;
 Result<std::wstring> get_device_instance_id(HDEVINFO devices, SP_DEVINFO_DATA& device) {
 DWORD required = 0;
 if (SetupDiGetDeviceInstanceIdW(devices, &device, nullptr, 0, &required)) {
@@ -4182,8 +4405,14 @@ return Result<std::wstring>{{Error{
 ErrorCode::service_error,
 "Windows returned an empty PCI device instance ID"}}};
 }
-if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || required == 0) {
-return Result<std::wstring>{{win32_error("Read PCI device instance ID", GetLastError())}};
+const DWORD size_error = GetLastError();
+if (size_error != ERROR_INSUFFICIENT_BUFFER || required == 0) {
+return Result<std::wstring>{{win32_error("Read PCI device instance ID", size_error)}};
+}
+if (required > kMaximumPciInstanceIdChars) {
+return Result<std::wstring>{{Error{
+ErrorCode::invalid_configuration,
+"PCI device instance ID exceeds the size limit"}}};
 }
 std::wstring instance_id(required, L'\0');
 if (!SetupDiGetDeviceInstanceIdW(
@@ -4203,6 +4432,7 @@ ErrorCode::service_error,
 instance_id.resize(terminator);
 return Result<std::wstring>{std::move(instance_id)};
 }
+constexpr DWORD kMaximumPciPropertyBytes = 64u * 1024u;
 Result<std::wstring> get_optional_device_property(
 HDEVINFO devices,
 SP_DEVINFO_DATA& device,
@@ -4225,6 +4455,11 @@ return Result<std::wstring>{std::wstring{}};
 if (error != ERROR_INSUFFICIENT_BUFFER || required_bytes == 0) {
 return Result<std::wstring>{{win32_error(property_name, error)}};
 }
+}
+if (required_bytes > kMaximumPciPropertyBytes) {
+return Result<std::wstring>{{Error{
+ErrorCode::invalid_configuration,
+std::string(property_name) + " is too large"}}};
 }
 std::vector<wchar_t> buffer(required_bytes / sizeof(wchar_t) + 1, L'\0');
 if (!SetupDiGetDeviceRegistryPropertyW(
@@ -4295,7 +4530,8 @@ const LONG query = RegQueryValueExW(
 key, value_name, nullptr, &value_type, nullptr, &required_bytes);
 if (query != ERROR_SUCCESS ||
 (value_type != REG_SZ && value_type != REG_EXPAND_SZ) ||
-required_bytes < sizeof(wchar_t)) {
+required_bytes < sizeof(wchar_t) ||
+required_bytes > kMaximumPciPropertyBytes) {
 return {};
 }
 std::vector<wchar_t> buffer(
@@ -4324,6 +4560,23 @@ std::wstring version;
 std::wstring provider;
 std::wstring inf_path;
 };
+class ScopedRegistryKey final {
+public:
+explicit ScopedRegistryKey(HKEY value) noexcept : value_(value) {
+}
+ScopedRegistryKey(const ScopedRegistryKey&) = delete;
+ScopedRegistryKey& operator=(const ScopedRegistryKey&) = delete;
+~ScopedRegistryKey() {
+if (value_ != nullptr && value_ != INVALID_HANDLE_VALUE) {
+RegCloseKey(value_);
+}
+}
+HKEY get() const noexcept {
+return value_;
+}
+private:
+HKEY value_{};
+};
 PciDriverMetadata read_pci_driver_metadata(
 HDEVINFO devices,
 SP_DEVINFO_DATA& device) {
@@ -4333,15 +4586,14 @@ devices, device, SPDRP_DRIVER, "Read PCI driver registry key");
 if (registry_key.has_value()) {
 metadata.registry_key = registry_key.get();
 }
-const HKEY key = SetupDiOpenDevRegKey(
-devices, &device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_QUERY_VALUE);
-if (key == INVALID_HANDLE_VALUE || key == nullptr) {
+const ScopedRegistryKey key(SetupDiOpenDevRegKey(
+devices, &device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_QUERY_VALUE));
+if (key.get() == INVALID_HANDLE_VALUE || key.get() == nullptr) {
 return metadata;
 }
-metadata.version = read_optional_driver_registry_string(key, L"DriverVersion");
-metadata.provider = read_optional_driver_registry_string(key, L"ProviderName");
-metadata.inf_path = read_optional_driver_registry_string(key, L"InfPath");
-RegCloseKey(key);
+metadata.version = read_optional_driver_registry_string(key.get(), L"DriverVersion");
+metadata.provider = read_optional_driver_registry_string(key.get(), L"ProviderName");
+metadata.inf_path = read_optional_driver_registry_string(key.get(), L"InfPath");
 return metadata;
 }
 Result<std::string> hardware_id_to_ascii(const std::wstring& instance_id) {
@@ -4463,9 +4715,15 @@ return Result<std::wstring>{{Error{
 ErrorCode::service_error,
 "Windows returned an empty PCI device instance ID"}}};
 }
-if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || required == 0) {
+const DWORD size_error = GetLastError();
+if (size_error != ERROR_INSUFFICIENT_BUFFER || required == 0) {
 return Result<std::wstring>{{win32_error(
-"Read PCI device instance ID", GetLastError())}};
+"Read PCI device instance ID", size_error)}};
+}
+if (required > kMaximumPciInstanceIdChars) {
+return Result<std::wstring>{{Error{
+ErrorCode::invalid_configuration,
+"PCI device instance ID exceeds the size limit"}}};
 }
 std::wstring value(required, L'\0');
 if (!SetupDiGetDeviceInstanceIdW(
@@ -4820,9 +5078,18 @@ explicit PnpEnableGuard(std::wstring instance_id)
 }
 PnpEnableGuard(const PnpEnableGuard&) = delete;
 PnpEnableGuard& operator=(const PnpEnableGuard&) = delete;
-~PnpEnableGuard() {
+~PnpEnableGuard() noexcept {
 if (active_) {
-static_cast<void>(set_pci_device_enabled(instance_id_, true));
+try {
+const auto enabled = set_pci_device_enabled(instance_id_, true);
+if (!enabled.has_value()) {
+OutputDebugStringA(
+"P2UNLOCK: fallback PnP re-enable failed during transaction cleanup.\n");
+}
+} catch (...) {
+OutputDebugStringA(
+"P2UNLOCK: exception during fallback PnP re-enable cleanup.\n");
+}
 }
 }
 void arm() noexcept {
@@ -4881,12 +5148,38 @@ return Result<void>{{address.error()}};
 }
 return backend.write_physical(address.get(), width, value);
 }
+Result<std::uint64_t> bar0_physical_address(
+std::uint64_t bar0_base,
+std::uint32_t offset,
+std::uint8_t width) {
+if (bar0_base > std::numeric_limits<std::uint64_t>::max() - offset) {
+return Result<std::uint64_t>{{Error{
+ErrorCode::invalid_argument,
+"BAR0 register address overflows physical address space"}}};
+}
+const auto address = bar0_base + offset;
+const auto validation = validate_access(address, width);
+if (validation.code != ErrorCode::none) {
+return Result<std::uint64_t>{{validation}};
+}
+if (address > std::numeric_limits<std::uint64_t>::max() -
+(static_cast<std::uint64_t>(width) - 1u)) {
+return Result<std::uint64_t>{{Error{
+ErrorCode::invalid_argument,
+"BAR0 register access crosses the physical address limit"}}};
+}
+return Result<std::uint64_t>{address};
+}
 Result<std::uint32_t> read_bar0(
 const SeavoBackend& backend,
 std::uint64_t bar0_base,
 std::uint32_t offset,
 std::uint8_t width) {
-return backend.read_physical(bar0_base + offset, width);
+const auto address = bar0_physical_address(bar0_base, offset, width);
+if (!address.has_value()) {
+return Result<std::uint32_t>{{address.error()}};
+}
+return backend.read_physical(address.get(), width);
 }
 Result<void> write_bar0(
 const SeavoBackend& backend,
@@ -4894,7 +5187,11 @@ std::uint64_t bar0_base,
 std::uint32_t offset,
 std::uint8_t width,
 std::uint32_t value) {
-return backend.write_physical(bar0_base + offset, width, value);
+const auto address = bar0_physical_address(bar0_base, offset, width);
+if (!address.has_value()) {
+return Result<void>{{address.error()}};
+}
+return backend.write_physical(address.get(), width, value);
 }
 Result<std::uint32_t> read_register(
 const SeavoBackend& backend,
@@ -6283,6 +6580,7 @@ const auto directory = ensure_parent_directory(request.journal_path);
 if (!directory.has_value()) {
 return Result<P104TransactionJournal>{{directory.error()}};
 }
+PnpEnableGuard pnp_guard(request.gpu_instance_id);
 std::unique_ptr<SeavoBackend> backend;
 const auto initial_load = load_ready_backend(request, backend);
 if (!initial_load.has_value()) {
@@ -6291,7 +6589,6 @@ return Result<P104TransactionJournal>{{initial_load.error()}};
 const auto reload_backend = [&request, &backend]() {
 return load_ready_backend(request, backend);
 };
-PnpEnableGuard pnp_guard(request.gpu_instance_id);
 const auto preview = read_plan(*backend, request);
 if (!preview.has_value()) {
 static_cast<void>(backend->close());
@@ -6396,6 +6693,16 @@ backend.reset();
 if (!closed.has_value()) {
 result_error.message += "; Seavo cleanup failed: ";
 result_error.message += closed.error().message;
+}
+}
+if (pnp_guard.active()) {
+const auto enabled =
+set_pci_device_enabled(request.gpu_instance_id, true);
+if (enabled.has_value()) {
+pnp_guard.disarm();
+} else {
+result_error.message += "; failed to re-enable P104 after transaction failure: ";
+result_error.message += enabled.error().message;
 }
 }
 return Result<P104TransactionJournal>{{std::move(result_error)}};
@@ -7087,7 +7394,7 @@ static_cast<std::uint8_t>((sampled_upstream_status & 0x03F0u) >> 4),
 (sampled_upstream_status & 0x0800u) != 0};
 };
 constexpr DWORD hold_poll_ms = 20;
-constexpr DWORD hold_wait_ms = 40;
+constexpr DWORD hold_wait_ms = 20;
 const auto start = GetTickCount64();
 detail::Gen2Monitor monitor;
 std::optional<Error> recovery_error;
@@ -7151,9 +7458,10 @@ return finish(Result<void>{{status.error()}});
 bool gen2_ready_reported = false;
 bool worker_ready_reported = false;
 const char* method2_log_path = std::getenv("P2UNLOCK_METHOD2_LOG");
-std::FILE* method2_log = nullptr;
+std::unique_ptr<std::FILE, int (*)(std::FILE*)> method2_log(
+nullptr, &std::fclose);
 if (method2_log_path != nullptr && method2_log_path[0] != '\0') {
-method2_log = std::fopen(method2_log_path, "a");
+method2_log.reset(std::fopen(method2_log_path, "a"));
 }
 const auto log_method2_sample = [&method2_log](
 std::uint64_t now_ms, const char* kind,
@@ -7161,7 +7469,7 @@ std::uint16_t gpu_status, std::uint16_t upstream_status,
 bool status_ok, bool stable, bool readies,
 std::uint64_t recover_total, std::uint64_t recover_fails,
 std::uint64_t gap_ms) {
-if (method2_log == nullptr) {
+if (!method2_log) {
 return;
 }
 const auto speed = [](std::uint16_t value) {
@@ -7173,7 +7481,7 @@ return static_cast<unsigned>((value & 0x03F0u) >> 4);
 const auto training = [](std::uint16_t value) {
 return static_cast<unsigned>((value & 0x0800u) != 0);
 };
-std::fprintf(method2_log,
+std::fprintf(method2_log.get(),
 "%llu %s ok=%d gpu=%u/%u/%u up=%u/%u/%u stable=%d ready=%d "
 "recovers=%llu recover_fails=%llu gap_ms=%llu\n",
 static_cast<unsigned long long>(now_ms), kind, status_ok ? 1 : 0,
@@ -7183,17 +7491,17 @@ training(upstream_status), stable ? 1 : 0, readies ? 1 : 0,
 static_cast<unsigned long long>(recover_total),
 static_cast<unsigned long long>(recover_fails),
 static_cast<unsigned long long>(gap_ms));
-std::fflush(method2_log);
 };
 std::uint64_t recover_count = monitor_only_start ? 0 : 1;
 std::uint64_t recover_fail_count = 0;
 std::uint64_t last_log_ms = 0;
+std::uint64_t last_log_flush_ms = 0;
 std::uint64_t last_sample_ms = 0;
 std::uint32_t last_signature = 0xFFFFFFFFu;
-if (method2_log != nullptr) {
-std::fprintf(method2_log, "=== hold start %llu ===\n",
+if (method2_log) {
+std::fprintf(method2_log.get(), "=== hold start %llu ===\n",
 static_cast<unsigned long long>(start));
-std::fflush(method2_log);
+std::fflush(method2_log.get());
 }
 while ((request.duration_ms == 0 ||
 GetTickCount64() - start < request.duration_ms) &&
@@ -7207,13 +7515,17 @@ const std::uint32_t signature = sampled_status_ok
 ? (static_cast<std::uint32_t>(sampled_gpu_status) |
 (static_cast<std::uint32_t>(sampled_upstream_status) << 16))
 : 0xFFFFFFFFu;
-if (method2_log != nullptr &&
+if (method2_log &&
 (signature != last_signature || now_ms - last_log_ms >= 1000)) {
 log_method2_sample(now_ms, "sample", sampled_gpu_status,
 sampled_upstream_status, sampled_status_ok, stable_sample,
 gen2_ready_reported, recover_count, recover_fail_count, gap_ms);
 last_signature = signature;
 last_log_ms = now_ms;
+if (now_ms - last_log_flush_ms >= 1000) {
+std::fflush(method2_log.get());
+last_log_flush_ms = now_ms;
+}
 }
 if (request.monitor_status) {
 const auto status = request.monitor_status(make_sample(), nullptr);
@@ -7284,14 +7596,13 @@ Sleep(hold_wait_ms);
 Sleep(hold_poll_ms);
 }
 }
-if (method2_log != nullptr) {
-std::fprintf(method2_log,
+if (method2_log) {
+std::fprintf(method2_log.get(),
 "=== hold end %llu recovers=%llu recover_fails=%llu ===\n",
 static_cast<unsigned long long>(GetTickCount64()),
 static_cast<unsigned long long>(recover_count),
 static_cast<unsigned long long>(recover_fail_count));
-std::fflush(method2_log);
-std::fclose(method2_log);
+method2_log.reset();
 }
 return finish(Result<void>{});
 }
@@ -7435,6 +7746,21 @@ return Result<void>{{win32_error(
 }
 return Result<void>{};
 }
+Result<void> clean_stale_profile_temporary_files_once(
+const std::wstring& path) {
+static std::once_flag cleanup_once;
+static std::optional<Error> cleanup_error;
+std::call_once(cleanup_once, [&] {
+const auto cleaned = clean_stale_profile_temporary_files(path);
+if (!cleaned.has_value()) {
+cleanup_error = cleaned.error();
+}
+});
+if (cleanup_error.has_value()) {
+return Result<void>{{*cleanup_error}};
+}
+return Result<void>{};
+}
 Result<void> write_profile_temporary_file(
 HANDLE file,
 std::string_view contents) {
@@ -7466,15 +7792,16 @@ const std::wstring& path,
 std::string_view contents) {
 for (unsigned attempt = 0; attempt < 16; ++attempt) {
 const auto temporary = profile_temporary_path(path);
-HANDLE file = CreateFileW(
+ScopedFileHandle file;
+file.reset(CreateFileW(
 temporary.c_str(),
 GENERIC_WRITE,
 0,
 nullptr,
 CREATE_NEW,
 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
-nullptr);
-if (file == INVALID_HANDLE_VALUE) {
+nullptr));
+if (file.get() == INVALID_HANDLE_VALUE) {
 const auto error = GetLastError();
 if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) {
 continue;
@@ -7490,14 +7817,13 @@ return Result<void>{{Error{
 ErrorCode::invalid_argument,
 "Temporary profile path changed during write"}}};
 }
-return write_profile_temporary_file(file, data);
+return write_profile_temporary_file(file.get(), data);
 };
 const auto replace = [&file](
 const std::wstring& source,
 const std::wstring& destination) {
-const auto handle = file;
-file = INVALID_HANDLE_VALUE;
-if (!CloseHandle(handle)) {
+const auto handle = file.release();
+if (handle == INVALID_HANDLE_VALUE || !CloseHandle(handle)) {
 return Result<void>{{win32_error(
 "Close temporary profile", GetLastError())}};
 }
@@ -7512,9 +7838,8 @@ return Result<void>{};
 };
 const auto remove = [&file](const std::wstring& candidate) {
 std::string failure;
-if (file != INVALID_HANDLE_VALUE) {
-const auto handle = file;
-file = INVALID_HANDLE_VALUE;
+if (file.get() != INVALID_HANDLE_VALUE) {
+const auto handle = file.release();
 if (!CloseHandle(handle)) {
 failure = win32_error("Close temporary profile", GetLastError()).message;
 }
@@ -7559,8 +7884,37 @@ bool method1_passed{};
 std::string event;
 detail::Gen2MonitorSample sample{};
 };
-std::mutex g_p104_monitor_status_mutex;
-std::optional<P104MonitorStatus> g_p104_monitor_status;
+// This cache is only a same-process fallback for the service while its
+// monitor is being paused and restarted. Cross-process readers still require
+// the named mapping below.
+std::mutex g_p104_monitor_status_local_mutex;
+std::optional<P104MonitorStatus> g_p104_monitor_status_local;
+constexpr std::uint32_t kP104MonitorStatusMagic = 0x50324D53u;
+constexpr std::uint32_t kP104MonitorStatusVersion = 1u;
+constexpr std::size_t kP104MonitorStatusEventCapacity = 32;
+// Method 2 normally runs in a child process. A C++ global is process-local,
+// so the status channel must be an explicitly shared kernel object.
+const wchar_t kP104MonitorStatusMappingName[] =
+L"Local\\P2UNLOCK.Method2Status";
+const wchar_t kP104MonitorStatusMutexName[] =
+L"Local\\P2UNLOCK.Method2StatusMutex";
+struct P104MonitorStatusShared {
+std::uint32_t magic{};
+std::uint32_t version{};
+std::uint32_t process_id{};
+std::uint32_t method1_passed{};
+std::uint64_t process_started_token{};
+std::uint64_t updated_ms{};
+std::uint8_t readable{};
+std::uint8_t gpu_speed{};
+std::uint8_t upstream_speed{};
+std::uint8_t gpu_width{};
+std::uint8_t upstream_width{};
+std::uint8_t gpu_training{};
+std::uint8_t upstream_training{};
+char event[kP104MonitorStatusEventCapacity]{};
+};
+static_assert(sizeof(P104MonitorStatusShared) < 256);
 std::uint64_t p104_process_started_token(HANDLE process) {
 FILETIME created{};
 FILETIME exited{};
@@ -7580,19 +7934,190 @@ const auto now = GetTickCount64();
 return now >= status.updated_ms &&
 now - status.updated_ms <= 5000;
 }
-Result<void> save_p104_monitor_status(const P104MonitorStatus& status) {
-std::lock_guard<std::mutex> lock(g_p104_monitor_status_mutex);
-g_p104_monitor_status = status;
+class P104MonitorStatusChannel final {
+public:
+static Result<std::shared_ptr<P104MonitorStatusChannel>> open_writer() {
+return open(true);
+}
+static Result<std::shared_ptr<P104MonitorStatusChannel>> open_reader() {
+return open(false);
+}
+Result<void> save(const P104MonitorStatus& status) {
+const DWORD wait = WaitForSingleObject(mutex_, INFINITE);
+if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+return Result<void>{{win32_error(
+"Lock Method 2 status", wait == WAIT_FAILED
+? GetLastError() : ERROR_TIMEOUT)}};
+}
+P104MonitorStatusShared shared{};
+shared.magic = kP104MonitorStatusMagic;
+shared.version = kP104MonitorStatusVersion;
+shared.process_id = status.process_id;
+shared.method1_passed = status.method1_passed ? 1u : 0u;
+shared.process_started_token = status.process_started_token;
+shared.updated_ms = status.updated_ms;
+shared.readable = status.sample.readable ? 1u : 0u;
+shared.gpu_speed = status.sample.gpu_speed;
+shared.upstream_speed = status.sample.upstream_speed;
+shared.gpu_width = status.sample.gpu_width;
+shared.upstream_width = status.sample.upstream_width;
+shared.gpu_training = status.sample.gpu_training ? 1u : 0u;
+shared.upstream_training = status.sample.upstream_training ? 1u : 0u;
+const auto event_size = std::min(
+status.event.size(), kP104MonitorStatusEventCapacity - 1);
+std::memcpy(shared.event, status.event.data(), event_size);
+shared.event[event_size] = '\0';
+std::memcpy(view_, &shared, sizeof(shared));
+if (!ReleaseMutex(mutex_)) {
+return Result<void>{{win32_error(
+"Unlock Method 2 status", GetLastError())}};
+}
 return Result<void>{};
 }
-Result<P104MonitorStatus> load_p104_monitor_status() {
-std::lock_guard<std::mutex> lock(g_p104_monitor_status_mutex);
-if (!g_p104_monitor_status.has_value()) {
+Result<P104MonitorStatus> load() {
+const DWORD wait = WaitForSingleObject(mutex_, INFINITE);
+if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+return Result<P104MonitorStatus>{{win32_error(
+"Lock Method 2 status", wait == WAIT_FAILED
+? GetLastError() : ERROR_TIMEOUT)}};
+}
+P104MonitorStatusShared shared{};
+std::memcpy(&shared, view_, sizeof(shared));
+const bool released = ReleaseMutex(mutex_) != FALSE;
+if (!released) {
+return Result<P104MonitorStatus>{{win32_error(
+"Unlock Method 2 status", GetLastError())}};
+}
+if (shared.magic != kP104MonitorStatusMagic ||
+shared.version != kP104MonitorStatusVersion ||
+shared.process_id == 0 ||
+shared.process_started_token == 0 ||
+shared.method1_passed > 1 ||
+shared.gpu_speed > 15 || shared.upstream_speed > 15 ||
+shared.gpu_width > 63 || shared.upstream_width > 63 ||
+shared.gpu_training > 1 || shared.upstream_training > 1 ||
+shared.readable > 1) {
 return Result<P104MonitorStatus>{{Error{
 ErrorCode::invalid_configuration,
-"Method 2 status is not available in memory"}}};
+"Method 2 shared status is malformed"}}};
 }
-return Result<P104MonitorStatus>{*g_p104_monitor_status};
+const auto event_end = std::find(
+std::begin(shared.event), std::end(shared.event), '\0');
+if (event_end == std::end(shared.event)) {
+return Result<P104MonitorStatus>{{Error{
+ErrorCode::invalid_configuration,
+"Method 2 shared status has an invalid event"}}};
+}
+P104MonitorStatus status{};
+status.process_id = shared.process_id;
+status.process_started_token = shared.process_started_token;
+status.updated_ms = shared.updated_ms;
+status.method1_passed = shared.method1_passed != 0;
+status.event.assign(shared.event, event_end);
+if (status.event != "monitoring" &&
+status.event != "awaiting_gen2" &&
+status.event != "reapplying" &&
+status.event != "recovery_success" &&
+status.event != "recovery_failed") {
+return Result<P104MonitorStatus>{{Error{
+ErrorCode::invalid_configuration,
+"Method 2 shared status has an invalid event"}}};
+}
+status.sample = detail::Gen2MonitorSample{
+shared.readable != 0,
+shared.gpu_speed,
+shared.upstream_speed,
+shared.gpu_width,
+shared.upstream_width,
+shared.gpu_training != 0,
+shared.upstream_training != 0};
+return Result<P104MonitorStatus>{std::move(status)};
+}
+~P104MonitorStatusChannel() {
+if (view_ != nullptr) {
+UnmapViewOfFile(view_);
+}
+if (mapping_ != nullptr) {
+CloseHandle(mapping_);
+}
+if (mutex_ != nullptr) {
+CloseHandle(mutex_);
+}
+}
+P104MonitorStatusChannel(const P104MonitorStatusChannel&) = delete;
+P104MonitorStatusChannel& operator=(
+const P104MonitorStatusChannel&) = delete;
+private:
+P104MonitorStatusChannel(
+HANDLE mutex, HANDLE mapping, P104MonitorStatusShared* view)
+: mutex_(mutex), mapping_(mapping), view_(view) {
+}
+static Result<std::shared_ptr<P104MonitorStatusChannel>> open(
+bool writer) {
+const DWORD mutex_access = SYNCHRONIZE | MUTEX_MODIFY_STATE;
+const HANDLE mutex = writer
+? CreateMutexW(nullptr, FALSE, kP104MonitorStatusMutexName)
+: OpenMutexW(mutex_access, FALSE, kP104MonitorStatusMutexName);
+if (mutex == nullptr) {
+return Result<std::shared_ptr<P104MonitorStatusChannel>>{{win32_error(
+writer ? "Create Method 2 status mutex"
+: "Open Method 2 status mutex", GetLastError())}};
+}
+const HANDLE mapping = writer
+? CreateFileMappingW(
+INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+static_cast<DWORD>(sizeof(P104MonitorStatusShared)),
+kP104MonitorStatusMappingName)
+: OpenFileMappingW(
+FILE_MAP_READ, FALSE, kP104MonitorStatusMappingName);
+if (mapping == nullptr) {
+const DWORD error = GetLastError();
+CloseHandle(mutex);
+return Result<std::shared_ptr<P104MonitorStatusChannel>>{{win32_error(
+writer ? "Create Method 2 status mapping"
+: "Open Method 2 status mapping", error)}};
+}
+const DWORD view_access = writer ? FILE_MAP_WRITE : FILE_MAP_READ;
+auto* view = static_cast<P104MonitorStatusShared*>(
+MapViewOfFile(mapping, view_access, 0, 0,
+sizeof(P104MonitorStatusShared)));
+if (view == nullptr) {
+const DWORD error = GetLastError();
+CloseHandle(mapping);
+CloseHandle(mutex);
+return Result<std::shared_ptr<P104MonitorStatusChannel>>{{win32_error(
+"Map Method 2 status", error)}};
+}
+auto* channel = new (std::nothrow)
+P104MonitorStatusChannel(mutex, mapping, view);
+if (channel == nullptr) {
+UnmapViewOfFile(view);
+CloseHandle(mapping);
+CloseHandle(mutex);
+return Result<std::shared_ptr<P104MonitorStatusChannel>>{{Error{
+ErrorCode::service_error,
+"Could not allocate the Method 2 status channel"}}};
+}
+return Result<std::shared_ptr<P104MonitorStatusChannel>>{
+std::shared_ptr<P104MonitorStatusChannel>(channel)};
+}
+HANDLE mutex_{};
+HANDLE mapping_{};
+P104MonitorStatusShared* view_{};
+};
+Result<P104MonitorStatus> load_p104_monitor_status() {
+const auto channel = P104MonitorStatusChannel::open_reader();
+if (!channel.has_value()) {
+std::lock_guard<std::mutex> lock(g_p104_monitor_status_local_mutex);
+if (g_p104_monitor_status_local.has_value()) {
+return Result<P104MonitorStatus>{*g_p104_monitor_status_local};
+}
+return Result<P104MonitorStatus>{{Error{
+ErrorCode::invalid_configuration,
+"Method 2 status is not available in shared memory: " +
+channel.error().message}}};
+}
+return channel.get()->load();
 }
 Result<P104MonitorStatus> active_method2_worker_status(
 bool require_fresh_sample = true) {
@@ -7658,7 +8183,9 @@ make_p104_monitor_status_callback(bool method1_passed) {
 return [method1_passed, event = std::string(
 method1_passed ? "monitoring" : "awaiting_gen2"),
 last_write = std::chrono::steady_clock::time_point{},
-last_sample = detail::Gen2MonitorSample{}](
+last_sample = detail::Gen2MonitorSample{},
+channel = std::shared_ptr<P104MonitorStatusChannel>{},
+channel_error = std::optional<Error>{}](
 const detail::Gen2MonitorSample& sample, const char* next_event) mutable {
 if (next_event != nullptr) {
 event = next_event;
@@ -7683,8 +8210,23 @@ status.updated_ms = GetTickCount64();
 status.method1_passed = method1_passed;
 status.event = event;
 status.sample = sample;
-auto saved = save_p104_monitor_status(status);
+if (channel_error.has_value()) {
+return Result<void>{{*channel_error}};
+}
+if (!channel) {
+const auto opened = P104MonitorStatusChannel::open_writer();
+if (!opened.has_value()) {
+channel_error = opened.error();
+return Result<void>{{*channel_error}};
+}
+channel = opened.get();
+}
+auto saved = channel->save(status);
 if (saved.has_value()) {
+{
+std::lock_guard<std::mutex> lock(g_p104_monitor_status_local_mutex);
+g_p104_monitor_status_local = status;
+}
 last_sample = sample;
 last_write = now;
 }
@@ -7696,43 +8238,58 @@ return std::wstring(kDefaultDriverPath);
 }
 Result<P104ServiceProfile> load_p104_service_profile() {
 const auto path = p104_profile_path();
-const auto stale_files = clean_stale_profile_temporary_files(path);
+const auto stale_files = clean_stale_profile_temporary_files_once(path);
 if (!stale_files.has_value()) {
 return Result<P104ServiceProfile>{{stale_files.error()}};
 }
-const auto handle = CreateFileW(
+ScopedFileHandle handle;
+handle.reset(CreateFileW(
 path.c_str(),
 GENERIC_READ,
 FILE_SHARE_READ | FILE_SHARE_DELETE,
 nullptr,
 OPEN_EXISTING,
 FILE_ATTRIBUTE_NORMAL,
-nullptr);
-if (handle == INVALID_HANDLE_VALUE) {
+nullptr));
+if (handle.get() == INVALID_HANDLE_VALUE) {
 const auto error = GetLastError();
-if (error == ERROR_FILE_NOT_FOUND) {
+if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
 return Result<P104ServiceProfile>{{Error{
 ErrorCode::invalid_configuration,
 "No unlock profile is saved"}}};
 }
 return Result<P104ServiceProfile>{{win32_error("Open profile", error)}};
 }
-const auto size = GetFileSize(handle, nullptr);
-if (size == INVALID_FILE_SIZE || size > 64u * 1024u) {
-CloseHandle(handle);
+LARGE_INTEGER file_size{};
+if (!GetFileSizeEx(handle.get(), &file_size)) {
+return Result<P104ServiceProfile>{{win32_error(
+"Read profile size", GetLastError())}};
+}
+if (file_size.QuadPart < 0 ||
+static_cast<unsigned long long>(file_size.QuadPart) > 64u * 1024u) {
 return Result<P104ServiceProfile>{{Error{
 ErrorCode::invalid_configuration,
 "Profile file is too large"}}};
 }
-std::string text(static_cast<std::size_t>(size), '\0');
+const auto size = static_cast<std::size_t>(file_size.QuadPart);
+std::string text(size, '\0');
+std::size_t read_total = 0;
+while (read_total < size) {
+const auto remaining = size - read_total;
 DWORD read = 0;
-const auto ok = size == 0 ||
-ReadFile(handle, text.data(), static_cast<DWORD>(text.size()), &read, nullptr);
-CloseHandle(handle);
-if (!ok) {
-return Result<P104ServiceProfile>{{win32_error("Read profile", GetLastError())}};
+if (!ReadFile(
+handle.get(), text.data() + read_total,
+static_cast<DWORD>(remaining), &read, nullptr)) {
+return Result<P104ServiceProfile>{{win32_error(
+"Read profile", GetLastError())}};
 }
-text.resize(read);
+if (read == 0) {
+return Result<P104ServiceProfile>{{Error{
+ErrorCode::invalid_configuration,
+"Profile file ended before the expected file size"}}};
+}
+read_total += read;
+}
 return parse_p104_service_profile(text);
 }
 Result<void> save_p104_service_profile(const P104ServiceProfile& profile) {
@@ -7773,12 +8330,11 @@ return path + L".tmp." +
 std::to_wstring(GetCurrentProcessId()) + L"." +
 std::to_wstring(temporary_file_sequence.fetch_add(1));
 }
-void close_file(HANDLE& file, std::string& message) {
-if (file == INVALID_HANDLE_VALUE) {
+void close_file(ScopedFileHandle& file, std::string& message) {
+const auto handle = file.release();
+if (handle == INVALID_HANDLE_VALUE) {
 return;
 }
-const auto handle = file;
-file = INVALID_HANDLE_VALUE;
 if (!CloseHandle(handle)) {
 const auto error = GetLastError();
 if (message.empty()) {
@@ -7820,22 +8376,22 @@ return Result<void>{{win32_error("Inspect transaction journal destination", erro
 }
 }
 std::wstring temporary_path;
-HANDLE file = INVALID_HANDLE_VALUE;
+ScopedFileHandle file;
 for (unsigned attempt = 0; attempt < 16; ++attempt) {
 temporary_path = temporary_path_for(path);
-file = CreateFileW(
+file.reset(CreateFileW(
 temporary_path.c_str(),
 GENERIC_WRITE,
 0,
 nullptr,
 CREATE_NEW,
 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
-nullptr);
-if (file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) {
+nullptr));
+if (file.get() != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) {
 break;
 }
 }
-if (file == INVALID_HANDLE_VALUE) {
+if (file.get() == INVALID_HANDLE_VALUE) {
 return Result<void>{{win32_error("Create temporary transaction journal", GetLastError())}};
 }
 std::string failure;
@@ -7845,7 +8401,7 @@ const auto remaining = encoded.get().size() - written_total;
 const auto chunk = static_cast<DWORD>(remaining);
 DWORD written = 0;
 if (!WriteFile(
-file,
+file.get(),
 encoded.get().data() + written_total,
 chunk,
 &written,
@@ -7859,7 +8415,7 @@ break;
 }
 written_total += written;
 }
-if (failure.empty() && !FlushFileBuffers(file)) {
+if (failure.empty() && !FlushFileBuffers(file.get())) {
 failure = win32_error("Flush transaction journal", GetLastError()).message;
 }
 close_file(file, failure);
@@ -7890,20 +8446,21 @@ return Result<P104TransactionJournal>{{Error{
 ErrorCode::invalid_argument,
 "Transaction journal path cannot be empty"}}};
 }
-HANDLE file = CreateFileW(
+ScopedFileHandle file;
+file.reset(CreateFileW(
 path.c_str(),
 GENERIC_READ,
 FILE_SHARE_READ,
 nullptr,
 OPEN_EXISTING,
 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
-nullptr);
-if (file == INVALID_HANDLE_VALUE) {
+nullptr));
+if (file.get() == INVALID_HANDLE_VALUE) {
 return Result<P104TransactionJournal>{{win32_error(
 "Open transaction journal", GetLastError())}};
 }
 BY_HANDLE_FILE_INFORMATION information{};
-if (!GetFileInformationByHandle(file, &information)) {
+if (!GetFileInformationByHandle(file.get(), &information)) {
 const auto error = GetLastError();
 std::string message = win32_error("Inspect transaction journal", error).message;
 close_file(file, message);
@@ -7919,7 +8476,7 @@ ErrorCode::invalid_recovery_state,
 message}}};
 }
 LARGE_INTEGER size{};
-if (!GetFileSizeEx(file, &size)) {
+if (!GetFileSizeEx(file.get(), &size)) {
 const auto error = GetLastError();
 std::string message = win32_error("Read transaction journal size", error).message;
 close_file(file, message);
@@ -7942,7 +8499,7 @@ while (read_total < bytes.size()) {
 const auto remaining = bytes.size() - read_total;
 DWORD read = 0;
 if (!ReadFile(
-file,
+file.get(),
 bytes.data() + read_total,
 static_cast<DWORD>(remaining),
 &read,
@@ -7983,26 +8540,6 @@ return Result<void>{};
 namespace pseries::platform {
 namespace {
 constexpr DWORD kServiceStopTimeoutMs = 90000;
-class ScopedServiceHandle final {
-public:
-explicit ScopedServiceHandle(SC_HANDLE value = nullptr) noexcept : value_(value) {
-}
-ScopedServiceHandle(const ScopedServiceHandle&) = delete;
-ScopedServiceHandle& operator=(const ScopedServiceHandle&) = delete;
-~ScopedServiceHandle() {
-if (value_ != nullptr) {
-CloseServiceHandle(value_);
-}
-}
-[[nodiscard]] bool valid() const noexcept {
-return value_ != nullptr;
-}
-[[nodiscard]] SC_HANDLE get() const noexcept {
-return value_;
-}
-private:
-SC_HANDLE value_;
-};
 std::string to_utf8(std::wstring_view value) {
 if (value.empty()) {
 return {};
@@ -8133,13 +8670,26 @@ Result<void> copy_one_file(
 const std::filesystem::path& source,
 const std::filesystem::path& destination) {
 std::error_code ec;
-if (!std::filesystem::exists(source, ec) || ec) {
+const bool source_exists = std::filesystem::exists(source, ec);
+if (ec) {
+return Result<void>{{file_error("Inspect install source", ec)}};
+}
+if (!source_exists) {
 return Result<void>{};
 }
-if (std::filesystem::equivalent(source, destination, ec) && !ec) {
+const bool destination_exists = std::filesystem::exists(destination, ec);
+if (ec) {
+return Result<void>{{file_error("Inspect install destination", ec)}};
+}
+if (destination_exists) {
+const bool same_file = std::filesystem::equivalent(source, destination, ec);
+if (ec) {
+return Result<void>{{file_error("Compare install files", ec)}};
+}
+if (same_file) {
 return Result<void>{};
 }
-ec.clear();
+}
 std::filesystem::create_directories(destination.parent_path(), ec);
 if (ec) {
 return Result<void>{{file_error("Create install directory", ec)}};
@@ -8248,20 +8798,36 @@ ec) &&
 !ec;
 if (running_from_install) {
 const auto install_dir = std::filesystem::path(installed_p2unlock_directory());
-for (std::filesystem::recursive_directory_iterator it(install_dir, ec), end;
-it != end;
-it.increment(ec)) {
-if (ec) {
-break;
-}
-if (!it->is_regular_file(ec) || ec) {
+std::error_code iterator_error;
+std::error_code removal_error;
+for (std::filesystem::recursive_directory_iterator it(install_dir, iterator_error), end;
+it != end && !iterator_error;
+it.increment(iterator_error)) {
+std::error_code entry_error;
+if (!it->is_regular_file(entry_error) || entry_error) {
 continue;
 }
-if (std::filesystem::equivalent(it->path(), installed_exe, ec) && !ec) {
+std::error_code equivalent_error;
+if (std::filesystem::equivalent(it->path(), installed_exe, equivalent_error) &&
+!equivalent_error) {
 continue;
 }
-ec.clear();
-std::filesystem::remove(it->path(), ec);
+std::error_code remove_error;
+std::filesystem::remove(it->path(), remove_error);
+if (remove_error &&
+!MoveFileExW(
+it->path().c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT) &&
+!removal_error) {
+removal_error = remove_error;
+}
+}
+if (iterator_error) {
+return Result<void>{{file_error(
+"Enumerate installed files", iterator_error)}};
+}
+if (removal_error) {
+return Result<void>{{file_error(
+"Remove installed file", removal_error)}};
 }
 if (!MoveFileExW(
 installed_exe.c_str(),
@@ -8502,7 +9068,7 @@ namespace {
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\P2UNLOCK";
 constexpr DWORD kPipeBufferSize = 4096;
 constexpr std::size_t kBufferSize = 4096;
-constexpr DWORD kStopPollMs = 50;
+constexpr std::size_t kMaximumServiceMessageBytes = 64u * 1024u;
 #ifndef PIPE_REJECT_REMOTE_CLIENTS
 #define PIPE_REJECT_REMOTE_CLIENTS 0x00000008
 #endif
@@ -8603,36 +9169,6 @@ return Result<void>{{service_error("Set pipe DACL", GetLastError())}};
 }
 return Result<void>{};
 }
-class StopMonitor final {
-public:
-StopMonitor(const std::atomic_bool& stop, HANDLE event) noexcept
-: stop_(stop), event_(event) {
-}
-StopMonitor(const StopMonitor&) = delete;
-StopMonitor& operator=(const StopMonitor&) = delete;
-~StopMonitor() {
-SetEvent(event_);
-if (thread_.joinable()) {
-thread_.join();
-}
-}
-void start() {
-if (stop_.load()) {
-SetEvent(event_);
-return;
-}
-thread_ = std::thread([this] {
-while (!stop_.load()) {
-Sleep(kStopPollMs);
-}
-SetEvent(event_);
-});
-}
-private:
-const std::atomic_bool& stop_;
-HANDLE event_;
-std::thread thread_;
-};
 void cancel_overlapped(HANDLE file, OVERLAPPED& overlapped) {
 CancelIoEx(file, &overlapped);
 DWORD transferred = 0;
@@ -8725,6 +9261,12 @@ return IoResult::disconnected;
 const auto end = buffer + static_cast<std::size_t>(read);
 const auto newline = std::find(buffer, end, '\n');
 const auto count = static_cast<std::size_t>(newline - buffer);
+if (count > kMaximumServiceMessageBytes - command.size()) {
+error = Error{
+ErrorCode::invalid_argument,
+"Service command exceeds the maximum message size"};
+return IoResult::failed;
+}
 command.append(buffer, count);
 if (newline != end) {
 if (!command.empty() && command.back() == '\r') {
@@ -8740,6 +9282,12 @@ HANDLE pipe,
 HANDLE stop_event,
 const std::string& data,
 Error& error) {
+if (data.size() > kMaximumServiceMessageBytes) {
+error = Error{
+ErrorCode::invalid_argument,
+"Service response exceeds the maximum message size"};
+return IoResult::failed;
+}
 std::size_t offset = 0;
 while (offset < data.size()) {
 if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
@@ -8793,6 +9341,11 @@ Result<void> send_service_command(
 std::string_view command,
 std::string& response) {
 response.clear();
+if (command.size() > kMaximumServiceMessageBytes) {
+return Result<void>{{Error{
+ErrorCode::invalid_argument,
+"Service command exceeds the maximum message size"}}};
+}
 const auto service_active = p2unlock_service_is_active();
 if (!service_active.has_value()) {
 return Result<void>{{service_active.error()}};
@@ -8899,25 +9452,22 @@ return Result<void>{{service_error("Read service response", code)}};
 if (read == 0) {
 break;
 }
+if (static_cast<std::size_t>(read) >
+kMaximumServiceMessageBytes - response.size()) {
+return Result<void>{{Error{
+ErrorCode::service_error,
+"P2UNLOCK service response exceeds the maximum message size"}}};
+}
 response.append(buffer, static_cast<std::size_t>(read));
 }
 return Result<void>{};
 }
 Result<void> serve_service_commands(
-const std::atomic_bool& stop,
-const std::function<std::string(std::string)>& handler) {
-const ScopedHandle stop_event(CreateEventW(nullptr, TRUE, FALSE, nullptr), nullptr);
-if (!stop_event.valid()) {
+    HANDLE stop_event,
+    const std::function<std::string(std::string)>& handler) {
+if (stop_event == nullptr) {
 return Result<void>{{service_error(
-"Create service stop event", GetLastError())}};
-}
-StopMonitor monitor(stop, stop_event.get());
-try {
-monitor.start();
-} catch (...) {
-return Result<void>{{Error{
-ErrorCode::service_error,
-"Failed to start service stop monitor"}}};
+"Service stop event is unavailable", ERROR_INVALID_HANDLE)}};
 }
 PipeSecurity pipe_security{};
 const auto secured = initialize_pipe_security(pipe_security);
@@ -8929,7 +9479,7 @@ pipe_attributes.nLength = sizeof(pipe_attributes);
 pipe_attributes.lpSecurityDescriptor = &pipe_security.descriptor;
 pipe_attributes.bInheritHandle = FALSE;
 for (;;) {
-if (WaitForSingleObject(stop_event.get(), 0) == WAIT_OBJECT_0) {
+if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
 break;
 }
 const ScopedHandle pipe(CreateNamedPipeW(
@@ -8944,7 +9494,7 @@ NMPWAIT_USE_DEFAULT_WAIT,
 &pipe_attributes));
 if (!pipe.valid()) {
 const DWORD code = GetLastError();
-if (WaitForSingleObject(stop_event.get(), 0) == WAIT_OBJECT_0) {
+if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
 break;
 }
 return Result<void>{{service_error("Create P2UNLOCK service pipe", code)}};
@@ -8964,9 +9514,9 @@ if (!connected && connect_error == ERROR_IO_PENDING) {
 DWORD transferred = 0;
 Error connect_failure{};
 const auto result = wait_overlapped(
-pipe.get(),
-connect,
-stop_event.get(),
+ pipe.get(),
+ connect,
+ stop_event,
 transferred,
 connect_failure);
 if (result == IoResult::stopped) {
@@ -8992,8 +9542,8 @@ std::string command;
 bool command_ready = false;
 Error read_failure{};
 const auto read_result = read_command_line(
-pipe.get(),
-stop_event.get(),
+ pipe.get(),
+ stop_event,
 command,
 command_ready,
 read_failure);
@@ -9016,8 +9566,8 @@ ErrorCode::service_error,
 }
 Error write_failure{};
 const auto write_result = write_all(
-pipe.get(),
-stop_event.get(),
+ pipe.get(),
+ stop_event,
 response_text,
 write_failure);
 if (write_result == IoResult::stopped) {
@@ -9028,7 +9578,7 @@ return Result<void>{{write_failure}};
 }
 if (!FlushFileBuffers(pipe.get())) {
 const DWORD flush_error = GetLastError();
-if (WaitForSingleObject(stop_event.get(), 0) == WAIT_OBJECT_0) {
+if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
 break;
 }
 if (!is_client_disconnect(flush_error)) {
@@ -9053,7 +9603,20 @@ std::atomic_bool g_service_stop{false};
 std::string g_last_profile_key;
 std::string g_last_attempted_key;
 std::string g_method1_attempted_key;
+std::mutex g_method1_passed_key_mutex;
 std::string g_method1_passed_key;
+bool method1_passed_profile_matches(std::string_view key) {
+std::lock_guard<std::mutex> guard(g_method1_passed_key_mutex);
+return g_method1_passed_key == key;
+}
+void set_method1_passed_profile_key(std::string key) {
+std::lock_guard<std::mutex> guard(g_method1_passed_key_mutex);
+g_method1_passed_key = std::move(key);
+}
+void clear_method1_passed_profile_key() {
+std::lock_guard<std::mutex> guard(g_method1_passed_key_mutex);
+g_method1_passed_key.clear();
+}
 constexpr DWORD kWatchdogInitialBackoffMs = 1000;
 constexpr DWORD kWatchdogMaxBackoffMs = 30000;
 constexpr DWORD kWatchdogPollIntervalMs = 250;
@@ -9077,6 +9640,12 @@ Method2PauseGuard(const Method2PauseGuard&) = delete;
 Method2PauseGuard& operator=(const Method2PauseGuard&) = delete;
 ~Method2PauseGuard() {
 g_method2_pause_requested.store(false);
+g_method2_fallback_active.store(false);
+g_gen2_profile_ready.store(false);
+{
+std::lock_guard<std::mutex> guard(g_seavo_mutex);
+g_last_profile_key.clear();
+}
 }
 };
 void reset_watchdog_retry() noexcept {
@@ -9094,6 +9663,17 @@ g_watchdog_backoff_ms = kWatchdogMaxBackoffMs;
 }
 bool watchdog_retry_ready() noexcept {
 return std::chrono::steady_clock::now() >= g_watchdog_next_attempt;
+}
+bool same_profile_file_snapshot(
+const WIN32_FILE_ATTRIBUTE_DATA& left,
+const WIN32_FILE_ATTRIBUTE_DATA& right) noexcept {
+return left.dwFileAttributes == right.dwFileAttributes &&
+left.ftCreationTime.dwLowDateTime == right.ftCreationTime.dwLowDateTime &&
+left.ftCreationTime.dwHighDateTime == right.ftCreationTime.dwHighDateTime &&
+left.ftLastWriteTime.dwLowDateTime == right.ftLastWriteTime.dwLowDateTime &&
+left.ftLastWriteTime.dwHighDateTime == right.ftLastWriteTime.dwHighDateTime &&
+left.nFileSizeHigh == right.nFileSizeHigh &&
+left.nFileSizeLow == right.nFileSizeLow;
 }
 std::string narrow_text(const std::wstring& value);
 std::string compute_p104_driver_fingerprint() {
@@ -9171,29 +9751,45 @@ status.upstream_link.link)
 g_gen2_profile_ready.store(ready);
 }
 std::string narrow_text(const std::wstring& value) {
+if (value.size() > static_cast<std::size_t>(
+std::numeric_limits<int>::max())) {
+return {};
+}
+const auto input_length = static_cast<int>(value.size());
 const int length = WideCharToMultiByte(
-CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+CP_UTF8, 0, value.data(), input_length,
 nullptr, 0, nullptr, nullptr);
 if (length <= 0) {
 return {};
 }
 std::string result(static_cast<std::size_t>(length), '\0');
-WideCharToMultiByte(
-CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+const int written = WideCharToMultiByte(
+CP_UTF8, 0, value.data(), input_length,
 result.data(), length, nullptr, nullptr);
+if (written != length) {
+return {};
+}
 return result;
 }
 std::wstring wide_text(const std::string& value) {
+if (value.size() > static_cast<std::size_t>(
+std::numeric_limits<int>::max())) {
+return {};
+}
+const auto input_length = static_cast<int>(value.size());
 const int length = MultiByteToWideChar(
-CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+CP_UTF8, 0, value.data(), input_length,
 nullptr, 0);
 if (length <= 0) {
 return {};
 }
 std::wstring result(static_cast<std::size_t>(length), L'\0');
-MultiByteToWideChar(
-CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+const int written = MultiByteToWideChar(
+CP_UTF8, 0, value.data(), input_length,
 result.data(), length);
+if (written != length) {
+return {};
+}
 return result;
 }
 std::wstring driver_for_profile(const P104ServiceProfile& profile) {
@@ -9202,22 +9798,27 @@ return default_driver_path();
 }
 return wide_text(profile.driver_path);
 }
+Result<P104DeclarationRequest> declaration_request_for_target(
+const std::wstring& driver_path,
+const TargetTopology& target) {
+P104DeclarationRequest request{};
+request.driver_path = driver_path;
+request.gpu_bdf = target.gpu_bdf;
+request.upstream_bdf = target.upstream_bdf;
+request.gpu_vendor_id = target.gpu_vendor_id;
+request.gpu_device_id = target.gpu_device_id;
+request.upstream_vendor_id = target.upstream_vendor_id;
+request.upstream_device_id = target.upstream_device_id;
+request.allocations = target.allocations;
+return Result<P104DeclarationRequest>{std::move(request)};
+}
 Result<P104DeclarationRequest> declaration_request_for_driver(
 const std::wstring& driver_path) {
 const auto target = resolve_p104_target_topology(driver_path);
 if (!target.has_value()) {
 return Result<P104DeclarationRequest>{{target.error()}};
 }
-P104DeclarationRequest request{};
-request.driver_path = driver_path;
-request.gpu_bdf = target.get().gpu_bdf;
-request.upstream_bdf = target.get().upstream_bdf;
-request.gpu_vendor_id = target.get().gpu_vendor_id;
-request.gpu_device_id = target.get().gpu_device_id;
-request.upstream_vendor_id = target.get().upstream_vendor_id;
-request.upstream_device_id = target.get().upstream_device_id;
-request.allocations = target.get().allocations;
-return Result<P104DeclarationRequest>{request};
+return declaration_request_for_target(driver_path, target.get());
 }
 Result<P104UnlockRequest> unlock_request_for_driver(
 const std::wstring& driver_path) {
@@ -9361,8 +9962,8 @@ if (generation.get() != LinkGeneration::gen2) {
 return detail::gen2_readiness_response(false, false);
 }
 if (g_gen2_profile_ready.load()) {
-const bool method1_passed =
-g_method1_passed_key == profile_key(profile.get());
+const auto key = profile_key(profile.get());
+const bool method1_passed = method1_passed_profile_matches(key);
 return std::string("OK gen2=ready profile=") +
 p104_profile_name(profile.get().profile) +
 (method1_passed ? " method=method1" : " method=method2");
@@ -9522,16 +10123,16 @@ if (method2_active && applied.has_value()) {
 g_last_attempted_key = key;
 g_last_profile_key.clear();
 g_method1_attempted_key = key;
-g_method1_passed_key =
+set_method1_passed_profile_key(
 detail::method1_mode_after_width_change(
 method2_active, previous_method1_mode, gen2_profile, false)
 ? key
-: std::string{};
+: std::string{});
 } else if (!method2_active) {
 g_last_attempted_key.clear();
 g_last_profile_key.clear();
 g_method1_attempted_key.clear();
-g_method1_passed_key.clear();
+clear_method1_passed_profile_key();
 g_method2_fallback_active.store(false);
 } else {
 g_last_profile_key.clear();
@@ -9612,7 +10213,7 @@ set_last_profile_error("");
 g_last_attempted_key.clear();
 g_last_profile_key.clear();
 g_method1_attempted_key.clear();
-g_method1_passed_key.clear();
+clear_method1_passed_profile_key();
 g_method2_fallback_active.store(false);
 g_gen2_profile_ready.store(false);
 reset_watchdog_retry();
@@ -9625,10 +10226,12 @@ return "ERR unknown-command";
 }
 SERVICE_STATUS g_status{};
 SERVICE_STATUS_HANDLE g_status_handle = nullptr;
+std::mutex g_status_mutex;
 HANDLE g_stop_event = nullptr;
 HANDLE g_watchdog_thread = nullptr;
 HANDLE g_ipc_thread = nullptr;
 void set_status(DWORD state, DWORD win32_exit_code = NO_ERROR) {
+std::lock_guard<std::mutex> guard(g_status_mutex);
 g_status.dwCurrentState = state;
 g_status.dwWin32ExitCode = win32_exit_code;
 if (state == SERVICE_RUNNING) {
@@ -9652,36 +10255,91 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID) {
 if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
 g_service_stop.store(true);
 set_status(SERVICE_STOP_PENDING);
+{
+std::lock_guard<std::mutex> guard(g_status_mutex);
 if (g_stop_event != nullptr) {
 SetEvent(g_stop_event);
+}
 }
 return NO_ERROR;
 }
 if (control == SERVICE_CONTROL_INTERROGATE) {
+std::lock_guard<std::mutex> guard(g_status_mutex);
+if (g_status_handle != nullptr) {
 SetServiceStatus(g_status_handle, &g_status);
+}
 }
 return NO_ERROR;
 }
 DWORD WINAPI watchdog_worker(void*) {
+bool profile_snapshot_initialized = false;
+bool cached_profile_present = false;
+WIN32_FILE_ATTRIBUTE_DATA cached_profile_snapshot{};
+std::optional<P104ServiceProfile> cached_profile;
+const auto profile_path = p104_profile_path();
 while (!g_service_stop.load()) {
 {
 std::lock_guard<std::mutex> guard(g_seavo_mutex);
-const auto profile = load_p104_service_profile();
-if (profile.has_value()) {
-const auto key = profile_key(profile.get());
+WIN32_FILE_ATTRIBUTE_DATA current_profile_snapshot{};
+const bool profile_stat_ok = GetFileAttributesExW(
+profile_path.c_str(), GetFileExInfoStandard,
+&current_profile_snapshot) != FALSE;
+const DWORD profile_stat_error = profile_stat_ok
+? ERROR_SUCCESS : GetLastError();
+const bool profile_missing = !profile_stat_ok &&
+(profile_stat_error == ERROR_FILE_NOT_FOUND ||
+profile_stat_error == ERROR_PATH_NOT_FOUND);
+const bool profile_changed = !profile_snapshot_initialized ||
+profile_stat_ok != cached_profile_present ||
+(profile_stat_ok && !same_profile_file_snapshot(
+current_profile_snapshot, cached_profile_snapshot));
+const bool retry_profile_load =
+!profile_stat_ok && !profile_missing;
+if (profile_changed || retry_profile_load) {
+const auto loaded_profile = load_p104_service_profile();
+if (loaded_profile.has_value()) {
+cached_profile = loaded_profile.get();
+cached_profile_present = profile_stat_ok;
+if (profile_stat_ok) {
+cached_profile_snapshot = current_profile_snapshot;
+profile_snapshot_initialized = true;
+} else {
+profile_snapshot_initialized = false;
+}
+} else if (loaded_profile.error().message ==
+"No unlock profile is saved") {
+cached_profile.reset();
+cached_profile_present = false;
+cached_profile_snapshot = {};
+profile_snapshot_initialized = profile_missing;
+} else if (profile_stat_ok &&
+loaded_profile.error().code == ErrorCode::invalid_configuration) {
+cached_profile.reset();
+cached_profile_present = true;
+cached_profile_snapshot = current_profile_snapshot;
+profile_snapshot_initialized = true;
+} else {
+cached_profile.reset();
+cached_profile_present = false;
+profile_snapshot_initialized = false;
+}
+}
+if (cached_profile.has_value()) {
+const auto& profile = *cached_profile;
+const auto key = profile_key(profile);
 if (key != g_last_attempted_key) {
 set_last_profile_error("");
 g_last_attempted_key = key;
 g_last_profile_key.clear();
 g_method1_attempted_key.clear();
-g_method1_passed_key.clear();
+clear_method1_passed_profile_key();
 g_method2_fallback_active.store(false);
 g_gen2_profile_ready.store(false);
 reset_watchdog_retry();
 }
 if (!g_method2_pause_requested.load() &&
 key != g_last_profile_key && watchdog_retry_ready()) {
-const auto applied = apply_p104_service_profile(profile.get());
+const auto applied = apply_p104_service_profile(profile);
 if (applied.has_value()) {
 set_last_profile_error("");
 if (g_method2_pause_requested.load() &&
@@ -9710,7 +10368,7 @@ set_last_profile_error("");
 g_last_profile_key.clear();
 g_last_attempted_key.clear();
 g_method1_attempted_key.clear();
-g_method1_passed_key.clear();
+clear_method1_passed_profile_key();
 g_method2_fallback_active.store(false);
 g_gen2_profile_ready.store(false);
 reset_watchdog_retry();
@@ -9728,7 +10386,7 @@ while (!g_service_stop.load()) {
 std::string failure;
 try {
 const auto result =
-serve_service_commands(g_service_stop, handle_service_command);
+serve_service_commands(g_stop_event, handle_service_command);
 if (g_service_stop.load()) {
 break;
 }
@@ -9771,9 +10429,13 @@ g_status.dwCurrentState = SERVICE_START_PENDING;
 g_status.dwWin32ExitCode = NO_ERROR;
 g_status.dwCheckPoint = 0;
 g_status.dwWaitHint = 5000;
-g_status_handle = RegisterServiceCtrlHandlerExW(
+const auto status_handle = RegisterServiceCtrlHandlerExW(
 kP2UnlockServiceName, service_control, nullptr);
-if (g_status_handle == nullptr) {
+{
+std::lock_guard<std::mutex> guard(g_status_mutex);
+g_status_handle = status_handle;
+}
+if (status_handle == nullptr) {
 return;
 }
 set_status(SERVICE_START_PENDING);
@@ -9806,8 +10468,11 @@ WaitForSingleObject(g_ipc_thread, INFINITE);
 CloseHandle(g_ipc_thread);
 g_ipc_thread = nullptr;
 }
+{
+std::lock_guard<std::mutex> guard(g_status_mutex);
 CloseHandle(g_stop_event);
 g_stop_event = nullptr;
+}
 set_status(SERVICE_STOPPED, thread_error);
 return;
 }
@@ -9820,10 +10485,13 @@ SetEvent(g_stop_event);
 WaitForSingleObject(g_ipc_thread, INFINITE);
 CloseHandle(g_watchdog_thread);
 CloseHandle(g_ipc_thread);
+{
+std::lock_guard<std::mutex> guard(g_status_mutex);
 CloseHandle(g_stop_event);
+g_stop_event = nullptr;
+}
 g_watchdog_thread = nullptr;
 g_ipc_thread = nullptr;
-g_stop_event = nullptr;
 set_status(SERVICE_STOPPED);
 }
 }
@@ -9847,7 +10515,8 @@ const auto target = resolve_p104_target_topology(driver_path);
 if (!target.has_value()) {
 return Result<void>{{target.error()}};
 }
-const auto declaration = declaration_request_for_driver(driver_path);
+const auto declaration =
+declaration_request_for_target(driver_path, target.get());
 if (!declaration.has_value()) {
 return Result<void>{{declaration.error()}};
 }
@@ -9928,7 +10597,7 @@ g_last_attempted_key == active_profile_key;
 const bool method1_already_attempted =
 g_method1_attempted_key == active_profile_key;
 bool method1_passed =
-g_method1_passed_key == active_profile_key;
+method1_passed_profile_matches(active_profile_key);
 if (detail::should_attempt_gen2_method1(method1_already_attempted)) {
 g_method1_attempted_key = active_profile_key;
 const auto method1 = apply_p104_service_profile_once(profile);
@@ -9950,7 +10619,7 @@ method1_error = stable.error().message;
 method1_error = "Gen2 did not remain stable after Method 1";
 } else {
 method1_passed = true;
-g_method1_passed_key = active_profile_key;
+set_method1_passed_profile_key(active_profile_key);
 }
 } else {
 method1_error = probe_target.error().message;
@@ -9985,10 +10654,6 @@ request.allocations = target.get().allocations;
 request.method1_passed = method1_passed;
 request.resume_monitor_only = resume_monitor_only;
 request.monitor_status = make_p104_monitor_status_callback(method1_passed);
-{
-std::lock_guard<std::mutex> status_lock(g_p104_monitor_status_mutex);
-g_p104_monitor_status.reset();
-}
 request.progress = [](const char* step) {
 const std::string_view progress(step);
 if (progress == "method2-gen2-ready") {
