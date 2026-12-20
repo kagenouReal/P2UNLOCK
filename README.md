@@ -3,7 +3,8 @@
 **P2UNLOCK** is a Windows x64 utility for NVIDIA P104-100 and P104-101 mining GPUs. It requests PCIe link-width changes, enables PCIe Gen2, reports the active GPU and upstream link, and provides a CUDA bandwidth measurement.
 
 **Status: Beta.** Results depend on the GPU, its PCB and populated components, the motherboard and slot wiring, the CPU/root port, the upstream bridge, firmware, and the NVIDIA driver.
-
+-High risk low reward.
+ 
 ## Features
 
 - Request PCIe link width **x8** or **x16**.
