@@ -2,8 +2,8 @@
 
 **P2UNLOCK** is a Windows x64 utility for NVIDIA P104-100 and P104-101 mining GPUs. It requests PCIe link-width changes, enables PCIe Gen2, reports the active GPU and upstream link, and provides a CUDA bandwidth measurement.
 
-**Status: Experiment.** Results depend on the GPU, its PCB and populated components, the motherboard and slot wiring, the CPU/root port, the upstream bridge, firmware, and the NVIDIA driver. High risk, low reward.
-
+**Status: Experiment.** Results depend on the GPU, its PCB and populated components, the motherboard and slot wiring, the CPU/root port, the upstream bridge, firmware, and the NVIDIA driver, High risk low reward.
+ 
 ## Features
 
 - Request PCIe link width **x8** or **x16**.
@@ -26,8 +26,6 @@ Driver compatibility and version-specific Gen2 behavior are documented in the [r
 ## PCIe width and physical hardware
 
 The `width 8` and `width 16` commands request a negotiated PCIe link width. They do not create physical lanes or add missing components to the card.
-
-**Width-switching order:** Always return the active link to x4 before switching between x8 and x16. Direct switching between x8 and x16 is not supported. Use the sequence **x8 → x4 → x16** or **x16 → x4 → x8**.
 
 Many P104 mining cards are configured for PCIe x4. To reach a wider physical link, the card must have the required PCB routing and AC-coupling components for those additional lanes.
 
@@ -85,3 +83,35 @@ Run the commands from an Administrator terminal:
 # Install or remove the auto-start Windows service
 .\P2UNLOCK.exe install
 .\P2UNLOCK.exe uninstall
+```
+
+`width` and `gen` control independent settings: changing the width does not select the link generation, and enabling Gen2 does not force x8 or x16. Gen1 is the stock link-speed state; the CLI exposes `gen 2` to request Gen2.
+
+## Windows service
+
+`P2UNLOCK.exe install` copies the application and bundled Seavo driver into the P2UNLOCK program directory, registers the **P2UNLOCK** Windows service, and configures it to start automatically with Windows. The service uses the saved PCIe profile.
+
+Use `P2UNLOCK.exe uninstall` to stop and remove the service, saved profile, and installed files. **Restart Windows after uninstalling** to complete the return to the stock PCIe state.
+
+## Driver and security notes
+
+P2UNLOCK uses the bundled **Seavo** kernel driver (`SvIoCtrlx64.sys`) for low-level PCIe and physical-memory access. This is separate from the NVIDIA display driver and from any P104-specific NVIDIA driver modification.
+
+Before loading Seavo, P2UNLOCK checks the bundled driver's SHA-256 against the expected value and rejects a mismatch. This is an integrity check; it does not make a third-party kernel driver risk-free. Use packages obtained from the official repository or its releases, and do not replace the bundled Seavo driver with an unrelated copy.
+
+For NVIDIA driver compatibility, the recommended Gen2 driver, and the current release-specific limitations, see the [release notes](https://github.com/kagenouReal/P2UNLOCK/releases).
+
+## Building from source
+
+Build the Windows x64 application with CMake 3.20 or newer and Visual Studio 2022:
+
+```powershell
+cmake --preset windows-msvc-x64
+cmake --build --preset windows-msvc-x64 --config Release --parallel
+```
+
+The Windows build requires `drivers/SvIoCtrlx64.sys`; the build copies it next to `P2UNLOCK.exe`. The repository also provides a portable Linux core build for CI checks. CI build/smoke tests do not verify behavior on physical P104 hardware.
+
+## License
+
+P2UNLOCK is distributed under the [MIT License](LICENSE).
