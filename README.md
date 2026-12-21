@@ -27,6 +27,8 @@ Driver compatibility and version-specific Gen2 behavior are documented in the [r
 
 The `width 8` and `width 16` commands request a negotiated PCIe link width. They do not create physical lanes or add missing components to the card.
 
+**When switching between x8 and x16, always return the link to x4 first. Direct switching between x8 and x16 is not supported.** The required sequence is x8 → x4 → x16, or x16 → x4 → x8.
+
 Many P104 mining cards are configured for PCIe x4. To reach a wider physical link, the card must have the required PCB routing and AC-coupling components for those additional lanes.
 
 From an x4 starting point, the additional-lane requirements are:
