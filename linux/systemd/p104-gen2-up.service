@@ -1,0 +1,14 @@
+[Unit]
+Description=P104-100 Gen2 upgrade + hold loop (wait for x8 then keep at Gen2)
+After=p104-x8-rescan.service multi-user.target
+Wants=p104-x8-rescan.service
+
+[Service]
+Type=simple
+ExecStart=/home/moesmo/p104-unlock/bin/p104-gen2-up.sh
+Restart=always
+RestartSec=30
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

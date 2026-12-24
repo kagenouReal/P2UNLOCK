@@ -1,0 +1,13 @@
+[Unit]
+Description=P104-100 Gen2 x8 multi-card via SBR + remove/rescan (variant C)
+After=systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/moesmo/p104-unlock/bin/p104-x8-rescan-multi.sh
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
